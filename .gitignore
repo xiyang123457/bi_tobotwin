@@ -1,7 +1,15 @@
-# 本地凭据与大体积模型权重（严禁提交到 Git）
+# 本地凭证与大体积模型/数据/输出产物（严禁提交到 Git）
 .env
+.env.*
+!.env.example
 ckpts/
 *.ckpt
+*.pt
+*.pth
+*.safetensors
+*.mp4
+*.zarr/
+recovery_mvp/outputs/
 __pycache__/
 *.py[cod]
 .pytest_cache/
