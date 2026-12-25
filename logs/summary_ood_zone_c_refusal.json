@@ -1,0 +1,29 @@
+{
+  "split": "ood_zone_c_refusal",
+  "paired_seeds_count": 10,
+  "baseline_success_pct": 0.0,
+  "ours_success_pct": 0.0,
+  "abs_gain_pct": 0.0,
+  "transition_matrix": {
+    "fail_to_success": 0,
+    "success_to_fail": 0,
+    "both_success": 0,
+    "both_fail": 10
+  },
+  "fail_to_success_seeds": [],
+  "success_to_fail_seeds": [],
+  "ours_vlm_latency": {
+    "count": 10,
+    "p50_ms": 130.07,
+    "p95_ms": 140.97,
+    "p99_ms": 143.49,
+    "max_ms": 144.12
+  },
+  "ours_total_s2_calls": 10,
+  "ours_total_recovery_steps": 111,
+  "ours_peak_process_vram_mb": 14481.7,
+  "ours_exit_reasons": {
+    "ik_unreachable_exit": 4,
+    "abort_ood_unreachable": 6
+  }
+}

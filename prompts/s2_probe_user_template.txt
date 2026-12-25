@@ -1,0 +1,5 @@
+{overlay_legend}
+
+Question: {question}
+Allowed choices: {choices_csv}
+Reply with only one uppercase letter.

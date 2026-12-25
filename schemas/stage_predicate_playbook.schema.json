@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robotwin2-frozen-v2.local/schemas/stage_predicate_playbook.schema.json",
+  "title": "Stage-Predicate Playbook IR (System 3 -> System 2/1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_name",
+    "task_instruction",
+    "initial_stage_id",
+    "stages",
+    "fallback_on_unmatched_state"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "stage_predicate_playbook_v2.0"
+    },
+    "task_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "task_instruction": {
+      "type": "string",
+      "minLength": 5
+    },
+    "audit_meta": {
+      "type": "object",
+      "description": "Stamped by local compiler runner after API response (not trusted from LLM alone).",
+      "properties": {
+        "compiled_by_model": {
+          "type": "string",
+          "const": "gemini-helium"
+        },
+        "allow_model_fallback": {
+          "type": "boolean",
+          "const": false
+        },
+        "compile_api_calls": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "compile_wall_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cvr_repair_rounds": {
+          "type": "integer",
+          "const": 0
+        },
+        "compiled_at_utc": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "initial_stage_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "stages": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "stage_id",
+          "visual_overlay",
+          "s2_probe",
+          "transitions"
+        ],
+        "properties": {
+          "stage_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_\\-]+$"
+          },
+          "description": {
+            "type": "string"
+          },
+          "visual_overlay": {
+            "type": "string",
+            "enum": [
+              "som_3zone_reachability",
+              "clean_crop_336x196"
+            ]
+          },
+          "s2_probe": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "question",
+              "choices"
+            ],
+            "properties": {
+              "question": {
+                "type": "string",
+                "minLength": 8,
+                "maxLength": 240
+              },
+              "choices": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 4,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Z]$"
+                }
+              }
+            }
+          },
+          "transitions": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "when",
+                "fault_type",
+                "terminal_mode",
+                "recovery_seq"
+              ],
+              "properties": {
+                "when": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "vlm",
+                    "proprio"
+                  ],
+                  "properties": {
+                    "vlm": {
+                      "type": "string",
+                      "pattern": "^[A-Z]$"
+                    },
+                    "proprio": {
+                      "type": "string",
+                      "enum": [
+                        "both_empty",
+                        "left_holding",
+                        "right_holding"
+                      ]
+                    }
+                  }
+                },
+                "fault_type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "terminal_mode": {
+                  "type": "string",
+                  "enum": [
+                    "handoff_dp",
+                    "abort_ood_unreachable"
+                  ]
+                },
+                "resume_stage": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "recovery_seq": {
+                  "type": "array",
+                  "maxItems": 4,
+                  "items": {
+                    "$ref": "#/$defs/primitive_step"
+                  }
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "terminal_mode": {
+                        "const": "abort_ood_unreachable"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "recovery_seq": {
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "terminal_mode": {
+                        "const": "handoff_dp"
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": [
+                      "resume_stage"
+                    ],
+                    "properties": {
+                      "resume_stage": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "recovery_seq": {
+                        "minItems": 1
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "fallback_on_unmatched_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "terminal_mode",
+        "recovery_seq"
+      ],
+      "properties": {
+        "terminal_mode": {
+          "type": "string",
+          "const": "handoff_dp"
+        },
+        "recovery_seq": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/primitive_step"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "primitive_step": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "arm"
+          ],
+          "properties": {
+            "primitive": {
+              "const": "retract_safe"
+            },
+            "arm": {
+              "enum": [
+                "left",
+                "right"
+              ]
+            },
+            "open_gripper_first": {
+              "type": "boolean"
+            },
+            "return_to_ready": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "arm",
+            "anchor_ref"
+          ],
+          "properties": {
+            "primitive": {
+              "const": "re_grasp_anchor"
+            },
+            "arm": {
+              "enum": [
+                "left",
+                "right"
+              ]
+            },
+            "anchor_ref": {
+              "enum": [
+                "active_object",
+                "secondary_object",
+                "handover_center",
+                "goal_region"
+              ]
+            },
+            "is_zone_c_ood": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "arm",
+            "anchor_ref"
+          ],
+          "properties": {
+            "primitive": {
+              "const": "release_and_align"
+            },
+            "arm": {
+              "enum": [
+                "left",
+                "right"
+              ]
+            },
+            "anchor_ref": {
+              "enum": [
+                "active_object",
+                "secondary_object",
+                "handover_center",
+                "goal_region"
+              ]
+            },
+            "is_zone_c_ood": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "primitive"
+          ],
+          "properties": {
+            "primitive": {
+              "const": "resume_dp"
+            },
+            "park_arm": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "left",
+                "right",
+                null
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

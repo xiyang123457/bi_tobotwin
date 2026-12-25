@@ -1,0 +1,56 @@
+# ==============================================================================
+# RoboTwin 2.0 (SAPIEN + Aloha-AgileX) Calibration Template
+# USAGE:
+#   1. Run the 3-minute 1-frame demo_clean probe to measure actual values below.
+#   2. Copy to `configs/arm_workspace_calibration.yaml`, fill every TBD field,
+#      record its SHA-256 in `configs/eval_seeds_manifest.json`, and FREEZE it.
+#   3. Do NOT hardcode these numbers inside Python source files.
+# ==============================================================================
+
+calibration_status: "TEMPLATE_UNFILLED"
+measured_on_task: "handover_block"
+measured_on_seed: 0
+
+table_and_bounds:
+  table_z: null                     # Measure actual table surface Z in SAPIEN world frame (e.g., ~0.74)
+  z_min_clearance: 0.008            # Minimum safe clearance above table_z
+  z_max: 1.18
+  x_bounds: [-0.42, 0.42]           # Verify against actual tabletop width
+  y_bounds: [-0.28, 0.24]           # Verify against actual tabletop depth
+
+arm_kinematics:
+  left_base_xyz: [-0.26, -0.32, 0.74]   # Verify from env.robot base link pose
+  right_base_xyz: [0.26, -0.32, 0.74]
+  max_arm_reach: 0.58
+  min_arm_reach: 0.14
+  # Print actual ee_pose[3:7] (SAPIEN wxyz!) at a valid top-down grasp frame in demo_clean:
+  left_topdown_quat_wxyz: null      # e.g., [0.5, -0.5, 0.5, 0.5]
+  right_topdown_quat_wxyz: null     # e.g., [0.5, -0.5, 0.5, 0.5]
+
+gripper_calibration:
+  # Probe 3 states: fully open, fully closed empty, closed on object
+  gripper_open_val: null            # e.g., 1.0 (or 0.05 depending on commit)
+  gripper_close_val: null           # e.g., 0.0
+  grasp_hold_min_opening: null      # Strictly above empty-closed reading
+  grasp_hold_max_opening: null      # Strictly below fully-open reading
+
+head_camera_crop_and_zones:
+  raw_resolution_hw: null           # e.g., [240, 320] or [480, 640]
+  # Pixel crop box [x1, y1, x2, y2] removing black borders & rear robot base before resize to 336x196
+  crop_xyxy: null
+  target_resolution_wh: [336, 196]
+  # World-frame 3D polygons on tabletop plane (z = table_z) projected via SAPIEN K and T_cw:
+  # Each vertex is [x, y]. Polygons must be mutually disjoint in XY.
+  zone_polygons_3d_xy:
+    A_left_arm: null                # e.g., [[-0.32, -0.20], [-0.02, -0.20], [-0.02, 0.16], [-0.32, 0.16]]
+    B_handover_right: null          # e.g., [[-0.02, -0.20], [0.32, -0.20], [0.32, 0.16], [-0.02, 0.16]]
+    C_unreachable_outer_ring: null  # Tabletop region outside A U B (drawn as complement or explicit outer polygon)
+
+dp_io_contract_verified:
+  action_dim: null                  # Expected: 14 (6+1 left, 6+1 right)
+  action_mode: null                 # "absolute_qpos" | "delta_qpos"
+  image_channel_order: null         # "RGB" | "BGR"
+  image_value_range: null           # "0_1" | "0_255"
+  n_obs_steps: null                 # From ckpt cfg.n_obs_steps
+  n_action_exec_steps: null         # From ckpt cfg.n_action_steps
+  get_action_auto_pushes_obs: null  # true/false — MUST verify to avoid double-pushing obs

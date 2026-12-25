@@ -1,0 +1,4 @@
+{
+  "som_3zone_reachability": "The 336x196 tabletop image is partitioned into three translucent shaded regions with bold corner letters:\n- A (cyan): left-arm reachable workspace\n- B (yellow): center handover and right-arm reachable workspace\n- C (purple): unreachable out-of-bounds region",
+  "clean_crop_336x196": "You are viewing a clean 336x196 overhead crop of the robot tabletop workspace."
+}

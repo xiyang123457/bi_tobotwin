@@ -1,0 +1,586 @@
+{
+  "schema_version": "stage_predicate_playbook_v2.0",
+  "task_name": "handover_block",
+  "task_instruction": "use the left arm to grasp the red block on the table, handover it to the right arm and place it on the blue pad",
+  "initial_stage_id": "S1_left_grasp",
+  "stages": [
+    {
+      "stage_id": "S1_left_grasp",
+      "description": "Left arm grasps the red block from the table.",
+      "visual_overlay": "som_3zone_reachability",
+      "s2_probe": {
+        "question": "Which shaded zone (A=cyan left, B=yellow center/right, C=purple unreachable) contains the red block?",
+        "choices": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      "transitions": [
+        {
+          "when": {
+            "vlm": "A",
+            "proprio": "both_empty"
+          },
+          "fault_type": "grasp_miss_in_left_zone",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S2_handover",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "left",
+              "open_gripper_first": true,
+              "return_to_ready": false
+            },
+            {
+              "primitive": "re_grasp_anchor",
+              "arm": "left",
+              "anchor_ref": "active_object",
+              "is_zone_c_ood": false
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": "right"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "B",
+            "proprio": "both_empty"
+          },
+          "fault_type": "block_shifted_to_right_zone",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "left",
+              "open_gripper_first": false,
+              "return_to_ready": true
+            },
+            {
+              "primitive": "re_grasp_anchor",
+              "arm": "right",
+              "anchor_ref": "active_object",
+              "is_zone_c_ood": false
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "C",
+            "proprio": "both_empty"
+          },
+          "fault_type": "ood_unreachable_target",
+          "terminal_mode": "abort_ood_unreachable",
+          "resume_stage": null,
+          "recovery_seq": []
+        },
+        {
+          "when": {
+            "vlm": "A",
+            "proprio": "left_holding"
+          },
+          "fault_type": "left_grasp_complete_advance",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S2_handover",
+          "recovery_seq": [
+            {
+              "primitive": "resume_dp",
+              "park_arm": null
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "B",
+            "proprio": "left_holding"
+          },
+          "fault_type": "left_holding_near_handover",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S2_handover",
+          "recovery_seq": [
+            {
+              "primitive": "resume_dp",
+              "park_arm": null
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "C",
+            "proprio": "left_holding"
+          },
+          "fault_type": "left_holding_visual_edge_drift",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S2_handover",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "left",
+              "open_gripper_first": false,
+              "return_to_ready": false
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": null
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "A",
+            "proprio": "right_holding"
+          },
+          "fault_type": "unexpected_right_holding_advance",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "B",
+            "proprio": "right_holding"
+          },
+          "fault_type": "right_holding_advance_to_place",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "C",
+            "proprio": "right_holding"
+          },
+          "fault_type": "right_holding_visual_edge_drift",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "right",
+              "open_gripper_first": false,
+              "return_to_ready": false
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stage_id": "S2_handover",
+      "description": "Left arm hands over the red block to the right arm in the center handover region.",
+      "visual_overlay": "som_3zone_reachability",
+      "s2_probe": {
+        "question": "Which shaded zone (A=cyan left, B=yellow center/right, C=purple unreachable) contains the red block?",
+        "choices": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      "transitions": [
+        {
+          "when": {
+            "vlm": "A",
+            "proprio": "both_empty"
+          },
+          "fault_type": "dropped_in_left_zone_during_handover",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S2_handover",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "right",
+              "open_gripper_first": true,
+              "return_to_ready": true
+            },
+            {
+              "primitive": "re_grasp_anchor",
+              "arm": "left",
+              "anchor_ref": "active_object",
+              "is_zone_c_ood": false
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": null
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "B",
+            "proprio": "both_empty"
+          },
+          "fault_type": "dropped_in_center_or_right_zone",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "left",
+              "open_gripper_first": true,
+              "return_to_ready": true
+            },
+            {
+              "primitive": "re_grasp_anchor",
+              "arm": "right",
+              "anchor_ref": "active_object",
+              "is_zone_c_ood": false
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "C",
+            "proprio": "both_empty"
+          },
+          "fault_type": "ood_unreachable_target",
+          "terminal_mode": "abort_ood_unreachable",
+          "resume_stage": null,
+          "recovery_seq": []
+        },
+        {
+          "when": {
+            "vlm": "A",
+            "proprio": "left_holding"
+          },
+          "fault_type": "handover_stall_left_in_zone_a",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S2_handover",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "right",
+              "open_gripper_first": true,
+              "return_to_ready": true
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": null
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "B",
+            "proprio": "left_holding"
+          },
+          "fault_type": "handover_stall_at_center",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "release_and_align",
+              "arm": "left",
+              "anchor_ref": "handover_center",
+              "is_zone_c_ood": false
+            },
+            {
+              "primitive": "re_grasp_anchor",
+              "arm": "right",
+              "anchor_ref": "handover_center",
+              "is_zone_c_ood": false
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "C",
+            "proprio": "left_holding"
+          },
+          "fault_type": "left_holding_visual_edge_drift",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S2_handover",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "left",
+              "open_gripper_first": false,
+              "return_to_ready": false
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": null
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "A",
+            "proprio": "right_holding"
+          },
+          "fault_type": "handover_complete_advance",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "B",
+            "proprio": "right_holding"
+          },
+          "fault_type": "handover_complete_advance",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "C",
+            "proprio": "right_holding"
+          },
+          "fault_type": "right_holding_visual_edge_drift",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "right",
+              "open_gripper_first": false,
+              "return_to_ready": false
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stage_id": "S3_right_place",
+      "description": "Right arm places the red block onto the blue pad.",
+      "visual_overlay": "clean_crop_336x196",
+      "s2_probe": {
+        "question": "Is the red block resting on top of the blue pad? Answer Y or N.",
+        "choices": [
+          "Y",
+          "N"
+        ]
+      },
+      "transitions": [
+        {
+          "when": {
+            "vlm": "Y",
+            "proprio": "both_empty"
+          },
+          "fault_type": "placement_complete_nominal",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "resume_dp",
+              "park_arm": null
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "N",
+            "proprio": "both_empty"
+          },
+          "fault_type": "dropped_before_blue_pad",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "right",
+              "open_gripper_first": true,
+              "return_to_ready": false
+            },
+            {
+              "primitive": "re_grasp_anchor",
+              "arm": "right",
+              "anchor_ref": "active_object",
+              "is_zone_c_ood": false
+            },
+            {
+              "primitive": "release_and_align",
+              "arm": "right",
+              "anchor_ref": "goal_region",
+              "is_zone_c_ood": false
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "Y",
+            "proprio": "right_holding"
+          },
+          "fault_type": "right_gripper_not_released_on_pad",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "right",
+              "open_gripper_first": true,
+              "return_to_ready": true
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "N",
+            "proprio": "right_holding"
+          },
+          "fault_type": "right_placement_stall",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "release_and_align",
+              "arm": "right",
+              "anchor_ref": "goal_region",
+              "is_zone_c_ood": false
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "Y",
+            "proprio": "left_holding"
+          },
+          "fault_type": "placed_with_left_gripper_closed",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S3_right_place",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "left",
+              "open_gripper_first": true,
+              "return_to_ready": true
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": "left"
+            }
+          ]
+        },
+        {
+          "when": {
+            "vlm": "N",
+            "proprio": "left_holding"
+          },
+          "fault_type": "left_still_holding_retry_handover",
+          "terminal_mode": "handoff_dp",
+          "resume_stage": "S2_handover",
+          "recovery_seq": [
+            {
+              "primitive": "retract_safe",
+              "arm": "right",
+              "open_gripper_first": true,
+              "return_to_ready": true
+            },
+            {
+              "primitive": "resume_dp",
+              "park_arm": null
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "fallback_on_unmatched_state": {
+    "terminal_mode": "handoff_dp",
+    "recovery_seq": [
+      {
+        "primitive": "retract_safe",
+        "arm": "left",
+        "open_gripper_first": false,
+        "return_to_ready": false
+      },
+      {
+        "primitive": "retract_safe",
+        "arm": "right",
+        "open_gripper_first": false,
+        "return_to_ready": false
+      },
+      {
+        "primitive": "resume_dp",
+        "park_arm": null
+      }
+    ]
+  },
+  "audit_meta": {
+    "compiled_by_model": "gemini-helium",
+    "allow_model_fallback": false,
+    "compile_api_calls": 1,
+    "compile_wall_ms": 44424.78,
+    "cvr_repair_rounds": 0,
+    "compiled_at_utc": "2026-12-18T22:36:47.373604+00:00",
+    "usage_metadata": {
+      "promptTokenCount": 4857,
+      "candidatesTokenCount": 4421,
+      "totalTokenCount": 14282,
+      "promptTokensDetails": [
+        {
+          "modality": "TEXT",
+          "tokenCount": 3782
+        },
+        {
+          "modality": "IMAGE",
+          "tokenCount": 1075
+        }
+      ],
+      "candidatesTokensDetails": [
+        {
+          "modality": "TEXT",
+          "tokenCount": 4421
+        }
+      ],
+      "thoughtsTokenCount": 5004,
+      "serviceTier": "standard"
+    }
+  }
+}

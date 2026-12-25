@@ -1,0 +1,47 @@
+{
+  "split": "id_demo_clean",
+  "paired_seeds_count": 30,
+  "baseline_success_pct": 70.0,
+  "ours_success_pct": 30.0,
+  "abs_gain_pct": -40.0,
+  "transition_matrix": {
+    "fail_to_success": 1,
+    "success_to_fail": 13,
+    "both_success": 8,
+    "both_fail": 8
+  },
+  "fail_to_success_seeds": [
+    103
+  ],
+  "success_to_fail_seeds": [
+    104,
+    106,
+    109,
+    110,
+    112,
+    113,
+    116,
+    120,
+    123,
+    124,
+    125,
+    127,
+    128
+  ],
+  "ours_vlm_latency": {
+    "count": 68,
+    "p50_ms": 125.16,
+    "p95_ms": 131.79,
+    "p99_ms": 133.99,
+    "max_ms": 137.48
+  },
+  "ours_total_s2_calls": 68,
+  "ours_total_recovery_steps": 3207,
+  "ours_peak_process_vram_mb": 14481.7,
+  "ours_exit_reasons": {
+    "task_success": 9,
+    "max_steps_reached": 12,
+    "ik_unreachable_exit": 8,
+    "abort_ood_unreachable": 1
+  }
+}

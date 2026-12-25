@@ -1,0 +1,435 @@
+{
+  "ckpt_path": "/root/robotwin_workspace/ckpts/handover_block_official_dp_300.ckpt",
+  "ckpt_sha256": "e42ad18b8b815eb91706266dd267b95265168b151cf032bad5d01df1e594ec95",
+  "epoch": null,
+  "global_step": null,
+  "state_dict_keys": [
+    "ema_model",
+    "model",
+    "optimizer"
+  ],
+  "selected_weights": "ema_model",
+  "policy_target": "diffusion_policy.policy.diffusion_unet_image_policy.DiffusionUnetImagePolicy",
+  "n_obs_steps": 3,
+  "n_action_steps": 6,
+  "horizon": 8,
+  "action_dim": 14,
+  "obs_shape_meta": {
+    "head_cam": {
+      "shape": [
+        3,
+        240,
+        320
+      ],
+      "type": "rgb"
+    },
+    "agent_pos": {
+      "shape": [
+        14
+      ],
+      "type": "low_dim"
+    }
+  },
+  "inferred_action_mode": "absolute_qpos",
+  "normalizer_summary": {
+    "normalizer.params_dict.action.offset": [
+      0.54538,
+      -1.0,
+      -0.99999,
+      -0.74772,
+      -0.04743,
+      -0.62672,
+      -1.0,
+      -1.0,
+      -1.0,
+      -1.0,
+      -1.0,
+      -0.94155,
+      0.23294,
+      -1.0
+    ],
+    "normalizer.params_dict.action.scale": [
+      1.39946,
+      0.57839,
+      0.54608,
+      1.36501,
+      0.67003,
+      2.48366,
+      2.0,
+      2.29202,
+      0.72095,
+      1.22211,
+      1.45296,
+      3.12667,
+      36.20638,
+      2.0
+    ],
+    "normalizer.params_dict.action.input_stats.max": [
+      0.32485,
+      3.45789,
+      3.66245,
+      1.28037,
+      1.56327,
+      0.65497,
+      1.0,
+      0.87259,
+      2.77413,
+      1.63651,
+      1.3765,
+      0.62097,
+      0.02119,
+      1.0
+    ],
+    "normalizer.params_dict.action.input_stats.mean": [
+      -0.20364,
+      1.4905,
+      1.01236,
+      0.46403,
+      0.6317,
+      0.02533,
+      0.52911,
+      0.31439,
+      1.19946,
+      0.58051,
+      0.61745,
+      0.14951,
+      0.00309,
+      0.64527
+    ],
+    "normalizer.params_dict.action.input_stats.min": [
+      -1.10426,
+      -0.0,
+      -2e-05,
+      -0.18482,
+      -1.42168,
+      -0.15029,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -0.01869,
+      -0.03405,
+      0.0
+    ],
+    "normalizer.params_dict.action.input_stats.std": [
+      0.23151,
+      0.81418,
+      0.60604,
+      0.29545,
+      0.49358,
+      0.03546,
+      0.48322,
+      0.3108,
+      1.09702,
+      0.55593,
+      0.54916,
+      0.17246,
+      0.01179,
+      0.46179
+    ],
+    "normalizer.params_dict.agent_pos.offset": [
+      0.54538,
+      -1.0,
+      -0.99999,
+      -0.74772,
+      -0.04743,
+      -0.62672,
+      -1.0,
+      -1.0,
+      -1.0,
+      -1.0,
+      -1.0,
+      -0.94155,
+      0.23294,
+      -1.0
+    ],
+    "normalizer.params_dict.agent_pos.scale": [
+      1.39946,
+      0.57839,
+      0.54608,
+      1.36501,
+      0.67003,
+      2.48366,
+      2.0,
+      2.29202,
+      0.72095,
+      1.22211,
+      1.45296,
+      3.12667,
+      36.20638,
+      2.0
+    ],
+    "normalizer.params_dict.agent_pos.input_stats.max": [
+      0.32485,
+      3.45789,
+      3.66245,
+      1.28037,
+      1.56327,
+      0.65497,
+      1.0,
+      0.87259,
+      2.77413,
+      1.63651,
+      1.3765,
+      0.62097,
+      0.02119,
+      1.0
+    ],
+    "normalizer.params_dict.agent_pos.input_stats.mean": [
+      -0.20371,
+      1.4905,
+      1.01236,
+      0.46403,
+      0.6317,
+      0.02533,
+      0.52911,
+      0.31339,
+      1.18987,
+      0.57541,
+      0.613,
+      0.14842,
+      0.00315,
+      0.64527
+    ],
+    "normalizer.params_dict.agent_pos.input_stats.min": [
+      -1.10426,
+      -0.0,
+      -2e-05,
+      -0.18482,
+      -1.42168,
+      -0.15029,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -0.01869,
+      -0.03405,
+      0.0
+    ],
+    "normalizer.params_dict.agent_pos.input_stats.std": [
+      0.23145,
+      0.81418,
+      0.60604,
+      0.29545,
+      0.49358,
+      0.03546,
+      0.48322,
+      0.31131,
+      1.09566,
+      0.55462,
+      0.54906,
+      0.17235,
+      0.01171,
+      0.46179
+    ],
+    "normalizer.params_dict.head_cam.offset": [
+      -1.0
+    ],
+    "normalizer.params_dict.head_cam.scale": [
+      2.0
+    ],
+    "normalizer.params_dict.head_cam.input_stats.max": [
+      1.0
+    ],
+    "normalizer.params_dict.head_cam.input_stats.mean": [
+      0.5
+    ],
+    "normalizer.params_dict.head_cam.input_stats.min": [
+      0.0
+    ],
+    "normalizer.params_dict.head_cam.input_stats.std": [
+      0.28868
+    ],
+    "normalizer.params_dict.left_cam.offset": [
+      -1.0
+    ],
+    "normalizer.params_dict.left_cam.scale": [
+      2.0
+    ],
+    "normalizer.params_dict.left_cam.input_stats.max": [
+      1.0
+    ],
+    "normalizer.params_dict.left_cam.input_stats.mean": [
+      0.5
+    ],
+    "normalizer.params_dict.left_cam.input_stats.min": [
+      0.0
+    ],
+    "normalizer.params_dict.left_cam.input_stats.std": [
+      0.28868
+    ],
+    "normalizer.params_dict.right_cam.offset": [
+      -1.0
+    ],
+    "normalizer.params_dict.right_cam.scale": [
+      2.0
+    ],
+    "normalizer.params_dict.right_cam.input_stats.max": [
+      1.0
+    ],
+    "normalizer.params_dict.right_cam.input_stats.mean": [
+      0.5
+    ],
+    "normalizer.params_dict.right_cam.input_stats.min": [
+      0.0
+    ],
+    "normalizer.params_dict.right_cam.input_stats.std": [
+      0.28868
+    ]
+  },
+  "one_frame_probe": {
+    "seed": 0,
+    "combinations": {
+      "RGB_0_1": {
+        "pred_action_0": [
+          -0.0027,
+          0.0045,
+          0.0083,
+          0.0024,
+          0.0076,
+          0.0025,
+          0.9975,
+          0.0,
+          0.0041,
+          0.0,
+          0.0,
+          -0.0002,
+          0.0,
+          0.9997
+        ],
+        "agent_pos_0": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "arm_max_abs_jump_rad": 0.0083,
+        "left_grip_pred": 0.9975,
+        "right_grip_pred": 0.9997
+      },
+      "RGB_0_255": {
+        "pred_action_0": [
+          -0.0175,
+          0.3823,
+          0.336,
+          0.1156,
+          0.0625,
+          -0.0007,
+          0.9912,
+          0.0,
+          0.0296,
+          0.0126,
+          0.0099,
+          0.0027,
+          0.0002,
+          0.9936
+        ],
+        "agent_pos_0": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "arm_max_abs_jump_rad": 0.3823,
+        "left_grip_pred": 0.9912,
+        "right_grip_pred": 0.9936
+      },
+      "BGR_0_1": {
+        "pred_action_0": [
+          -0.0377,
+          0.0594,
+          0.0517,
+          0.0304,
+          -0.0215,
+          -0.0071,
+          0.9918,
+          0.0072,
+          0.029,
+          0.0214,
+          0.0076,
+          -0.0002,
+          0.0003,
+          0.9829
+        ],
+        "agent_pos_0": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "arm_max_abs_jump_rad": 0.0594,
+        "left_grip_pred": 0.9918,
+        "right_grip_pred": 0.9829
+      },
+      "BGR_0_255": {
+        "pred_action_0": [
+          -0.0581,
+          0.3845,
+          0.2853,
+          0.1831,
+          0.0175,
+          -0.0021,
+          0.9815,
+          0.0035,
+          0.0361,
+          0.0255,
+          0.01,
+          0.0016,
+          0.0003,
+          0.9862
+        ],
+        "agent_pos_0": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "arm_max_abs_jump_rad": 0.3845,
+        "left_grip_pred": 0.9815,
+        "right_grip_pred": 0.9862
+      }
+    }
+  }
+}

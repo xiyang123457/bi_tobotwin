@@ -1,0 +1,224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robotwin2-frozen-v2.local/schemas/episode_audit_log.schema.json",
+  "title": "Per-Seed Episode Audit Record (JSONL line)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "experiment_tag",
+    "method",
+    "task_name",
+    "split",
+    "seed",
+    "dp_ckpt_sha256",
+    "success",
+    "exit_reason",
+    "env_steps",
+    "max_steps",
+    "recovery_steps",
+    "recovery_calls",
+    "s2_vlm_calls",
+    "s2_vlm_wall_ms_list",
+    "recovery_wall_ms_total",
+    "dp_infer_calls",
+    "handoff_count",
+    "peak_process_vram_mb",
+    "events"
+  ],
+  "properties": {
+    "experiment_tag": {
+      "type": "string",
+      "minLength": 1
+    },
+    "method": {
+      "type": "string",
+      "enum": [
+        "baseline_dp",
+        "ours_frozen_v2"
+      ]
+    },
+    "task_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "split": {
+      "type": "string",
+      "enum": [
+        "sanity_check_clean",
+        "id_demo_clean",
+        "ood_demo_randomized",
+        "ood_zone_c_refusal"
+      ]
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "dp_ckpt_sha256": {
+      "type": "string",
+      "minLength": 8
+    },
+    "playbook_sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "playbook_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "compile_api_calls_shared": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "success": {
+      "type": "boolean"
+    },
+    "exit_reason": {
+      "type": "string",
+      "enum": [
+        "task_success",
+        "max_steps_reached",
+        "abort_ood_unreachable",
+        "ik_unreachable_exit",
+        "runtime_error"
+      ]
+    },
+    "env_steps": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "max_steps": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "recovery_steps": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "recovery_calls": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "s2_vlm_calls": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "s2_vlm_wall_ms_list": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": 0
+      }
+    },
+    "recovery_wall_ms_total": {
+      "type": "number",
+      "minimum": 0
+    },
+    "dp_infer_calls": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "handoff_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "peak_process_vram_mb": {
+      "type": "number",
+      "minimum": 0
+    },
+    "saved_video_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "step",
+          "stage",
+          "trigger",
+          "proprio",
+          "vlm_pred",
+          "vlm_probs",
+          "s2_vlm_wall_ms",
+          "routed_fault",
+          "terminal_mode",
+          "primitives_status",
+          "next_stage"
+        ],
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stage": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "stall",
+              "gripper_slip_or_empty",
+              "workspace_bound",
+              "init_check"
+            ]
+          },
+          "proprio": {
+            "type": "string",
+            "enum": [
+              "both_empty",
+              "left_holding",
+              "right_holding"
+            ]
+          },
+          "vlm_pred": {
+            "type": "string",
+            "pattern": "^[A-Z]$"
+          },
+          "vlm_probs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "s2_vlm_wall_ms": {
+            "type": "number",
+            "minimum": 0
+          },
+          "routed_fault": {
+            "type": "string"
+          },
+          "terminal_mode": {
+            "type": "string",
+            "enum": [
+              "handoff_dp",
+              "abort_ood_unreachable"
+            ]
+          },
+          "primitives_status": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "next_stage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

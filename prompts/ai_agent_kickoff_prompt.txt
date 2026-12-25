@@ -1,0 +1,28 @@
+请严格按照 `docs/ai_implementation_plan.md` 与当前仓库中的冻结产物实施 RoboTwin 2.0 实验工程。
+
+【最高优先级：只读冻结文件（严禁修改）】
+以下文件代表已锁定的实验口径，未经我明确书面同意，禁止改动其任何参数、模型名、提示词或 Schema：
+- `configs/ours_frozen_v2.yaml`
+- `configs/eval_seeds_manifest.json`（仅允许在开跑前一次性回填 `environment_snapshot` 中的真实路径与 SHA-256 哈希，禁止增删 seed）
+- `prompts/s3_compiler_meta_prompt.txt`
+- `prompts/s2_probe_system_prompt.txt`
+- `prompts/s2_probe_user_template.txt`
+- `prompts/s2_overlay_legends.json`
+- `schemas/stage_predicate_playbook.schema.json`
+- `schemas/episode_audit_log.schema.json`
+
+【红线约束（绝对禁止自由发挥）】
+1. System 3 严禁降级模型（锁定 `gemini-helium`，`allow_model_fallback=False`，绝不切 `flash-lite`），严禁开启多轮 CVR 修复循环（`cvr_max_repair_rounds=0`），严禁生成自由 Python 代码。
+2. System 2 必须使用本地 4-bit `Qwen/Qwen2.5-VL-3B-Instruct`，处理器锁死 `min_pixels = max_pixels = 336*196`，且必须采用单次前向受限 logits 提取（严禁自回归 `model.generate()` 循环）。
+3. 严禁在 Python 源码中硬编码任何具体任务的物体名、颜色、特判 `if` 规则或任务专属 Checker 补丁；S2 的问题与选项必须完全从 S3 编译并校验通过的 Playbook JSON 动态读取。
+4. System 1 对照组与实验组必须共享同一份冻结 DP checkpoint（运行时校验 SHA-256 与 `requires_grad=False`）和同一份 `EpisodeBudget(max_steps)`；恢复原语消耗的每一步必须真实计入共享步数上限；交还 DP 时必须同时清空旧 Action Chunk 并用恢复后静止帧重填 `n_obs_steps` 份观测队列。
+5. 所有日志必须记录真实 API 调用次数、真实 wall-clock 耗时、以及真实进程级 GPU 显存（NVML / nvidia-smi），严禁使用计数器估算或掩盖 P99 长尾延迟。
+
+【执行顺序与停机汇报边界（AUTO-EXEC vs HALT）】
+按以下顺序分步推进：
+- Stage 0（AUTO-EXEC）：实现 `scripts/inspect_ckpt.py` 与 1-frame 标定探针，检查社区 DP 权重 I/O 契约，生成并填充 `configs/arm_workspace_calibration.yaml`。
+- Stage 1（AUTO-EXEC）：跑 `sanity_check_clean` 的 10 个 seed（Baseline 裸跑），汇报成功率、I/O 校验结果与 3D→2D SoM 渲染样例图。
+  -> [HALT] 若 Baseline 10-seed 成功率 < 20% 或 > 80%，或发现资产/动作空间不兼容，立即停机汇报，等待我决定加数据还是切备选任务 `place_cans_plasticbox`。
+- Stage 2（AUTO-EXEC）：调用 System 3 离线编译 1 次生成 Playbook JSON，并用 `schemas/stage_predicate_playbook.schema.json` 做严格校验；验证单卡 4090 上 4-bit Qwen2.5-VL-3B + 冻结 DP + SAPIEN 共驻显存。
+  -> [HALT] 若 Gemini API 退避重试后仍失败、编译产物未通过 JSON Schema 校验、或单卡显存峰值 > 22 GB，立即停机汇报，禁止私自换模型或降分辨率。
+- Stage 3（等待我确认 Stage 1–2 绿灯后执行）：在 `id_demo_clean`、`ood_demo_randomized` 和 `ood_zone_c_refusal` 上运行同 seed 配对评测，按 `schemas/episode_audit_log.schema.json` 落盘 JSONL 并输出配对状态转移矩阵（败→成 / 成→败 / 双成 / 双败）与失败视频切片。

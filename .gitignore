@@ -1,0 +1,12 @@
+# 本地凭据与大体积模型权重（严禁提交到 Git）
+.env
+ckpts/
+*.ckpt
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 系统与编辑器
+.DS_Store
+*.swp
+.vscode/

@@ -1,0 +1,114 @@
+# ==============================================================================
+# RoboTwin 2.0 Frozen Experiment Configuration (v2.0)
+# STATUS: READ-ONLY FROZEN — AI coding/execution agents MUST NOT modify this file
+# without explicit human approval.
+# ==============================================================================
+
+experiment_tag: "robotwin2_ours_frozen_v2"
+schema_version: "frozen_cfg_v2.0"
+
+task_selection:
+  primary_task: "handover_block"
+  fallback_task: "place_cans_plasticbox"
+  # Switch to fallback_task ONLY after human approval if primary_task Baseline DP
+  # remains outside valid_success_band_pct after I/O sanity verification.
+  baseline_dp_valid_band_pct: [20.0, 80.0]
+
+system3_compiler:
+  model: "gemini-helium"
+  allow_model_fallback: false           # HARD RULE: Never downgrade to flash-lite or other models
+  retry_policy: "exponential_backoff"
+  max_retries: 5
+  initial_backoff_sec: 2.0
+  mode: "offline_playbook_compile"      # Compiled once per task before evaluation
+  response_mime_type: "application/json"
+  allow_freeform_python_codegen: false  # HARD RULE: Symbolic JSON Playbook only
+  cvr_max_repair_rounds: 0              # HARD RULE: Multi-round CVR disabled for Phase-1 freeze
+  playbook_schema_path: "schemas/stage_predicate_playbook.schema.json"
+  meta_prompt_path: "prompts/s3_compiler_meta_prompt.txt"
+
+system2_local_supervisor:
+  vlm_model: "Qwen/Qwen2.5-VL-3B-Instruct"
+  quantization: "4bit"                  # Co-resident with frozen DP on single RTX 4090 (24GB)
+  inference_mode: "single_forward_constrained_logits"  # No autoregressive generate() loop
+  processor_min_pixels: 65856           # 336 * 196 (exact lock to prevent internal resize)
+  processor_max_pixels: 65856           # 336 * 196
+  system_prompt_path: "prompts/s2_probe_system_prompt.txt"
+  user_template_path: "prompts/s2_probe_user_template.txt"
+  overlay_legends_path: "prompts/s2_overlay_legends.json"
+  event_gate:
+    trigger_mode: "event_driven"        # CPU-only gate (<0.5 ms/step); 0 VLM calls in normal ID rollout
+    stall_steps_threshold: 25           # Trigger if both EEs move < stall_ee_disp_m for 25 steps
+    stall_ee_disp_m: 0.015
+    gripper_slip_check: true            # Empty-grasp / unexpected drop check via calibrated opening
+    workspace_bound_check: true         # Trigger if EE approaches workspace limit
+    cooldown_steps: 20                  # Suppress re-triggering for 20 steps post-handoff
+    max_recovery_calls_per_episode: 3   # Hard cap to prevent oscillation
+  routing:
+    mode: "deterministic_playbook_lut"
+    proprio_state_vocab: ["both_empty", "left_holding", "right_holding"]
+
+vision_partitioning:
+  camera: "head_camera"                 # Single primary view; NO wrist multi-view concat
+  multi_view_concat: false
+  crop_table_roi: true                  # Crop black borders & irrelevant background
+  resolution: [336, 196]                # Exact multiple of Qwen2.5-VL 28x28 patch (12x7=84 tokens)
+  patch_unit_px: 28
+  allowed_overlay_modes:
+    - "som_3zone_reachability"
+    - "clean_crop_336x196"
+  som_style: "high_contrast_shaded"
+  zone_projection: "3d_kinematic_to_2d" # Project real 3D reachability polygons via SAPIEN K & T_cw
+  zones:
+    A:
+      role: "left_arm_reachable"
+      shade_rgb: [0, 210, 220]          # Cyan (avoids clashing with red cube & blue pad)
+      shade_alpha: 0.22
+      border_thickness_px: 2
+      label_style: "solid_black_box_white_text"
+    B:
+      role: "handover_and_right_arm_reachable"
+      shade_rgb: [245, 210, 0]          # Yellow
+      shade_alpha: 0.22
+      border_thickness_px: 2
+      label_style: "solid_black_box_white_text"
+    C:
+      role: "unreachable_ood_zone"
+      shade_rgb: [170, 60, 230]         # Purple
+      shade_alpha: 0.25
+      border_thickness_px: 2
+      label_style: "solid_black_box_white_text"
+
+system1_executor:
+  policy: "diffusion_policy"
+  freeze_weights: true                  # eval() + requires_grad_(False) asserted at runtime
+  shared_weights_with_baseline: true    # Baseline & Ours MUST share exact checkpoint SHA-256
+  reset_chunk_on_handoff: true          # Flush residual action chunk on recovery -> DP handoff
+  reseed_obs_queue_on_handoff: true     # Refill n_obs_steps with post-recovery static frame
+  atomic_primitives_whitelist:
+    - "retract_safe"
+    - "re_grasp_anchor"
+    - "release_and_align"
+    - "resume_dp"
+  require_ik_chain_precheck: true       # Full waypoint chain pre-check before moving arm
+  ik_precheck_zero_side_effect: true    # Must NOT step physics during IK check
+  joint_limit_margin_rad: 0.05
+  settle_hold_steps: 5                  # Zero-velocity damping before DP re-seed
+  gripper_actuate_steps: 8
+  geometry_anchor_interface_mode: "sim_or_rgbd_centroid" # Explicitly disclosed modular interface
+
+eval_guardrails:
+  shared_episode_budget: true           # Recovery steps count against the exact same max_steps
+  max_steps_by_task:
+    handover_block: 600
+    place_cans_plasticbox: 800
+  paired_seed_eval: true                # Baseline & Ours run on identical seed lists
+  seeds_manifest_path: "configs/eval_seeds_manifest.json"
+  audit_log_schema_path: "schemas/episode_audit_log.schema.json"
+  log_real_api_calls_only: true         # No counter estimation; log actual wall-clock & API hits
+  log_actual_process_vram: true         # Measure real GPU memory (NVML / nvidia-smi), not allocator-only
+  save_failure_rollout_videos_max: 5    # Save up to 5 Ours-failure videos for human post-mortem
+  forbid_task_specific_checker_patches: true
+  go_no_go_criteria:
+    id_max_regression_seeds: 2          # Max allowed (Success -> Fail) regressions on ID split
+    ood_min_abs_success_gain_pct: 15.0  # Target >= +15% absolute gain on OOD split

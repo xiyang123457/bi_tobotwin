@@ -1,0 +1,122 @@
+{
+  "manifest_version": "1.0",
+  "status": "LOCK_HASHES_BEFORE_FORMAL_EVAL",
+  "task_name": "handover_block",
+  "splits": {
+    "sanity_check_clean": {
+      "env_config": "demo_clean",
+      "purpose": "10-seed Baseline DP I/O & success-band verification before formal run",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ]
+    },
+    "id_demo_clean": {
+      "env_config": "demo_clean",
+      "purpose": "In-distribution zero-degradation paired evaluation (Baseline vs Ours)",
+      "seeds": [
+        100,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110,
+        111,
+        112,
+        113,
+        114,
+        115,
+        116,
+        117,
+        118,
+        119,
+        120,
+        121,
+        122,
+        123,
+        124,
+        125,
+        126,
+        127,
+        128,
+        129
+      ]
+    },
+    "ood_demo_randomized": {
+      "env_config": "demo_randomized",
+      "purpose": "OOD visual/domain-randomization recovery paired evaluation (Baseline vs Ours)",
+      "seeds": [
+        200,
+        201,
+        202,
+        203,
+        204,
+        205,
+        206,
+        207,
+        208,
+        209,
+        210,
+        211,
+        212,
+        213,
+        214,
+        215,
+        216,
+        217,
+        218,
+        219,
+        220,
+        221,
+        222,
+        223,
+        224,
+        225,
+        226,
+        227,
+        228,
+        229
+      ]
+    },
+    "ood_zone_c_refusal": {
+      "env_config": "demo_clean_zone_c_ood",
+      "purpose": "Spatial extrapolation into Zone C; verify honest OOD refusal (0 fake success)",
+      "seeds": [
+        300,
+        301,
+        302,
+        303,
+        304,
+        305,
+        306,
+        307,
+        308,
+        309
+      ]
+    }
+  },
+  "environment_snapshot": {
+    "dp_ckpt_source": "mingchens/EnsembleVLA dp+dp3/handover_block/base_dp/300.ckpt",
+    "dp_ckpt_local_path": "/root/robotwin_workspace/ckpts/handover_block_official_dp_300.ckpt",
+    "dp_ckpt_sha256": "e42ad18b8b815eb91706266dd267b95265168b151cf032bad5d01df1e594ec95",
+    "playbook_local_path": "/root/bi_tobotwin/playbooks/handover_block_v1.json",
+    "playbook_sha256": "e0a7ff3ec5c0cb0387dae064f84668e03b8c04fa5f62a39d7f374aee720a99a2",
+    "calibration_file_sha256": "0725da8555f878d2ef3703212ec9234ffc98e3a18b70a7621c453442c9f07a32",
+    "robotwin_git_commit": "11702113eb0ef07d57222e2de88770d020b925c5",
+    "gpu_model": "NVIDIA GeForce RTX 3090",
+    "locked_at_utc": "2026-12-18T22:34:39.628649+00:00"
+  }
+}
