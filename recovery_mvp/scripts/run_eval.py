@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""统一隔离评测入口（run_eval.py，严格对齐 mvp_spec_for_ai.md 4.1 & 4.2 节）。
+
+硬守卫（启动即强制校验，违背立即退出）：
+1. Guard 3（防泄露）：严禁加载任何 *_calib.json！仅允许 --split test 或 ood_unreachable；
+   若同目录存在对应 *_calib.json，强制断言 set(calib) & set(eval) == set()；
+2. Guard 3（只读冻结）：除 G1_frozen_dp 外，必须加载 frozen=true 的只读 Playbook JSON，
+   严禁修改手册或触发任何 System 3 编译；
+3. Guard 2（统一预算）：DP 与 5 个通用原语经同一 BudgetedEnvWrapper 统一扣步；
+4. Guard 5（显存红线）：启动前校验 CUDA_VISIBLE_DEVICES ∈ {0, 1} 且空闲显存达标，全程记录 peak_vram_gb；
+5. 全程留痕：按锁定 JSONL Schema 追加写入 <out_dir>/episodes.jsonl，可选录制关键 MP4。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from recovery_mvp.env_wrapper.budgeted_env_wrapper import BudgetedEnvWrapper
+from recovery_mvp.env_wrapper.clean_obs_wrapper import CleanObsWrapper
+from recovery_mvp.env_wrapper.grounding_3d import estimate_table_z_from_depth
+from recovery_mvp.system1.frozen_dp_runner import FrozenDPRunner
+from recovery_mvp.system1.ik_safety_gate import IKSafetyGate
+from recovery_mvp.system1.inpainting_handoff import HandoffController, HandoffMode, compute_peak_handoff_acc
+from recovery_mvp.system1.universal_primitives import PrimitiveContext, UniversalPrimitivePlanner
+from recovery_mvp.system2.anomaly_detector import DualSourceAnomalyDetector
+from recovery_mvp.system2.playbook_router import PlaybookRouter
+from recovery_mvp.system3.patch_validator import assert_valid_playbook, compute_playbook_sha256
+from recovery_mvp.vram_guard import GPUGuardError, VRAMMonitor, enforce_gpu_preflight
+
+VALID_GROUPS = (
+    "G1_frozen_dp",
+    "G2_static_blind_hardcut",
+    "G3_calibrated_hardcut",
+    "G4_calibrated_inpainting",
+    "G4_no_vlm_ablation",
+)
+
+
+def resolve_task_entry(task_arg: str, tasks_cfg: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    tasks = tasks_cfg.get("tasks", {})
+    if task_arg in tasks:
+        return task_arg, tasks[task_arg]
+    for canonical, info in tasks.items():
+        if info.get("alias") == task_arg:
+            return canonical, info
+    raise KeyError(f"未注册任务 '{task_arg}'")
+
+
+def load_and_guard_eval_seeds(
+    seed_path: str | Path,
+    *,
+    expected_split: str,
+    calib_sibling_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Guard 3：强校验评测种子仅来自 test 或 ood_unreachable，且与 calib 物理无交集。"""
+    p = Path(seed_path)
+    if "calib" in p.name.lower():
+        raise PermissionError(f"Guard 3 拦截：run_eval 严禁加载校准集种子 '{p}'")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    actual_split = str(data.get("split", "")).lower()
+    if actual_split == "calib" or actual_split != expected_split:
+        raise PermissionError(f"Guard 3 拦截：'{p}' 的 split='{actual_split}' 与期望 '{expected_split}' 不符")
+
+    import hashlib
+
+    calc_sha = hashlib.sha256(
+        json.dumps([int(s) for s in data["seeds"]], separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    if data.get("sha256") != calc_sha:
+        raise ValueError(f"种子清单 SHA-256 校验失败: {p}")
+
+    if calib_sibling_path is not None and Path(calib_sibling_path).is_file():
+        calib_data = json.loads(Path(calib_sibling_path).read_text(encoding="utf-8"))
+        overlap = set(int(s) for s in calib_data["seeds"]) & set(int(s) for s in data["seeds"])
+        if overlap:
+            raise PermissionError(f"Guard 3 拦截：校准集与评测集存在泄露交集: {sorted(overlap)}")
+    return data
+
+
+def load_and_guard_frozen_playbook(playbook_arg: str | None, *, group: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Guard 3 & 4：G1 不加载手册；G2/G3/G4 必须加载 frozen=true 且通过 Linter 的只读手册。"""
+    if group == "G1_frozen_dp":
+        return None, None
+    if not playbook_arg or playbook_arg.lower() == "none":
+        raise ValueError(f"实验组 {group} 必须通过 --playbook 提供冻结 Playbook JSON")
+    p = Path(playbook_arg)
+    if not p.is_file():
+        raise FileNotFoundError(f"Playbook 文件不存在: {p}")
+    pb = json.loads(p.read_text(encoding="utf-8"))
+    assert_valid_playbook(pb, require_frozen=True)
+    return pb, compute_playbook_sha256(pb)
+
+
+def group_control_policy(group: str) -> tuple[bool, HandoffMode, bool]:
+    """返回 (enable_recovery, handoff_mode, use_vlm)。"""
+    if group == "G1_frozen_dp":
+        return False, "hard_cut", False
+    if group in ("G2_static_blind_hardcut", "G3_calibrated_hardcut"):
+        return True, "hard_cut", True
+    if group == "G4_calibrated_inpainting":
+        return True, "inpainting", True
+    if group == "G4_no_vlm_ablation":
+        return True, "inpainting", False
+    raise ValueError(f"未知实验组: {group}")
+
+
+def _save_mp4(frames: list[np.ndarray], out_path: Path, fps: int = 20) -> None:
+    if not frames:
+        return
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    import imageio.v2 as imageio
+
+    with imageio.get_writer(str(out_path), fps=fps) as writer:
+        for fr in frames:
+            writer.append_data(fr)
+
+
+def run_single_episode(
+    *,
+    task_name: str,
+    group: str,
+    split: str,
+    seed: int,
+    budgeted_env: BudgetedEnvWrapper,
+    dp_runner: FrozenDPRunner,
+    detector: DualSourceAnomalyDetector | None,
+    router: PlaybookRouter | None,
+    vlm_client: Any | None,
+    ik_gate: IKSafetyGate | None,
+    prim_planner: UniversalPrimitivePlanner | None,
+    handoff_ctrl: HandoffController | None,
+    calibration_cfg: dict[str, Any],
+    playbook_sha256: str | None,
+    vram_monitor: VRAMMonitor,
+    record_video: bool = False,
+) -> tuple[dict[str, Any], list[np.ndarray]]:
+    """执行单回合严格隔离评测，返回符合 mvp_spec_for_ai.md 4.2 节的记录字典。"""
+    enable_recovery, handoff_mode, _ = group_control_policy(group)
+    vram_monitor.reset()
+
+    obs = budgeted_env.reset(seed=seed)
+    hooks = budgeted_env.clean_env.get_privileged_eval_hooks()
+    if split == "ood_unreachable":
+        hooks.place_unreachable_ood(seed, calibration_cfg)
+        obs = budgeted_env.clean_env.get_clean_obs(step_idx=0)
+        budgeted_env.last_obs = obs
+
+    dp_runner.reset_episode(obs)
+    if detector is not None:
+        detector.reset()
+    if router is not None:
+        router.reset()
+
+    frames: list[np.ndarray] = [obs["rgb_head"].copy()] if record_video else []
+    success = False
+    aborted_safely = False
+    abort_reason: str | None = None
+    num_triggers = 0
+    secondary_collisions = 0
+    s2_latencies: list[float] = []
+
+    # 跟踪每次交接后的 30 步存活与交接时刻索引
+    handoff_steps: list[int] = []
+    handoff_survived_flags: list[bool] = []
+    pending_handoff_step: int | None = None
+
+    first_step = True
+    just_handed_off = False
+    last_action: np.ndarray | None = None
+    dt_sec = float(calibration_cfg.get("control_dt_sec", 0.04))
+
+    while not budgeted_env.budget.exhausted:
+        act, started_chunk = dp_runner.get_next_action(obs, already_pushed=(first_step or just_handed_off))
+        first_step = False
+        just_handed_off = False
+        last_action = act
+
+        obs, exhausted, _ = budgeted_env.step(act, source="dp")
+        if record_video:
+            frames.append(obs["rgb_head"].copy())
+        if hooks.has_secondary_collision():
+            secondary_collisions += 1
+
+        if pending_handoff_step is not None:
+            if (budgeted_env.budget.total_steps - pending_handoff_step) >= 30:
+                handoff_survived_flags.append(True)
+                pending_handoff_step = None
+
+        if hooks.is_success():
+            success = True
+            if pending_handoff_step is not None:
+                handoff_survived_flags.append(True)
+                pending_handoff_step = None
+            break
+        if exhausted:
+            if pending_handoff_step is not None:
+                handoff_survived_flags.append(False)
+                pending_handoff_step = None
+            break
+
+        if not enable_recovery or detector is None or router is None or ik_gate is None or prim_planner is None or handoff_ctrl is None:
+            continue
+
+        sigma_dp = None
+        if started_chunk and detector.should_check_dp_variance(dp_runner.chunk_cycle_idx):
+            _, sigma_dp = dp_runner.sample_action_chunks(n_samples=detector.n_var_samples)
+
+        anom = detector.update(obs, last_action_14d=last_action, sigma_dp=sigma_dp)
+        if not anom.triggered or anom.anomaly_type is None:
+            continue
+
+        # 若在交接后 30 步窗口内再次触发异常 -> 判定该次交接 30 步未存活
+        if pending_handoff_step is not None:
+            handoff_survived_flags.append(False)
+            pending_handoff_step = None
+
+        num_triggers += 1
+        route = router.route(
+            anomaly_type=anom.anomaly_type,
+            clean_obs=obs,
+            vlm_client=vlm_client,
+            override_handoff_mode=handoff_mode,
+        )
+        s2_latencies.append(float(route.latency_ms))
+        vram_monitor.sample("after_s2_route")
+
+        if route.safe_abort:
+            aborted_safely = True
+            abort_reason = route.abort_reason or "router_safe_abort"
+            break
+
+        table_z_est = estimate_table_z_from_depth(
+            obs["depth_head"],
+            obs["cam_intrinsics_head"],
+            obs["cam_extrinsics_head"],
+            fallback_table_z=float(calibration_cfg.get("table_z", 0.74)),
+        )
+        prim_tail_actions: list[np.ndarray] = []
+        prim_aborted = False
+
+        for bound_step in route.bound_actions:
+            ctx = PrimitiveContext(
+                kinematics=budgeted_env.kinematics,
+                ik_gate=ik_gate,
+                calibration=calibration_cfg,
+                ee_pose_left=obs["ee_pose_left"],
+                ee_pose_right=obs["ee_pose_right"],
+                table_z_estimate=table_z_est,
+            )
+            plan = prim_planner.plan_single(
+                bound_step.primitive,
+                bound_step.args,
+                qpos_curr=obs["qpos_14d"],
+                ctx=ctx,
+            )
+            if not plan.feasible or plan.safe_abort:
+                aborted_safely = True
+                abort_reason = plan.reason_code
+                prim_aborted = True
+                break
+
+            def _on_prim_step(step_obs: dict[str, Any], _a: np.ndarray) -> None:
+                nonlocal secondary_collisions
+                # 关键：原语执行期间每步持续压入真实观测队列（G4 inpainting 不断流；G2/G3 交接时会清空重填）
+                dp_runner.push_obs(step_obs)
+                if record_video:
+                    frames.append(step_obs["rgb_head"].copy())
+                if hooks.has_secondary_collision():
+                    secondary_collisions += 1
+
+            exec_sum = budgeted_env.execute_trajectory(
+                plan.traj,
+                source="primitive",
+                on_step_obs=_on_prim_step,
+                stop_check_fn=hooks.is_success,
+            )
+            obs = exec_sum.last_obs
+            prim_tail_actions.extend(exec_sum.executed_actions)
+            if hooks.is_success():
+                success = True
+                break
+            if exec_sum.budget_exhausted:
+                break
+
+        if success or prim_aborted or budgeted_env.budget.exhausted:
+            break
+
+        # 执行 hard_cut 或 inpainting 交接回冻结 DP
+        if prim_tail_actions:
+            handoff_t = budgeted_env.budget.total_steps
+            handoff_ctrl.handoff_to_dp(
+                dp_runner,
+                post_recovery_obs=obs,
+                primitive_tail_actions=prim_tail_actions,
+            )
+            handoff_steps.append(handoff_t)
+            pending_handoff_step = handoff_t
+            detector.on_handoff()
+            just_handed_off = True
+
+    budgeted_env.budget.check_invariant()
+    peak_vram_gb = round(float(vram_monitor.sample("episode_end")), 3)
+
+    peak_acc = 0.0
+    if handoff_steps:
+        peak_acc = max(
+            compute_peak_handoff_acc(budgeted_env.qpos_trace, t_h, dt_sec=dt_sec)
+            for t_h in handoff_steps
+        )
+
+    survived_30: bool | None = None
+    if handoff_steps:
+        survived_30 = bool(handoff_survived_flags) and all(handoff_survived_flags)
+
+    avg_lat_ms = round(float(np.mean(s2_latencies)), 2) if s2_latencies else 0.0
+
+    record = {
+        "task": task_name,
+        "group": group,
+        "split": split,
+        "seed": int(seed),
+        "playbook_sha256": playbook_sha256,
+        "dp_ckpt_sha256": dp_runner.ckpt_sha256,
+        "success": bool(success),
+        "aborted_safely": bool(aborted_safely),
+        "abort_reason": abort_reason,
+        "total_steps": int(budgeted_env.budget.total_steps),
+        "dp_steps": int(budgeted_env.budget.dp_steps),
+        "primitive_steps": int(budgeted_env.budget.primitive_steps),
+        "max_steps": int(budgeted_env.max_steps),
+        "num_triggers": int(num_triggers),
+        "handoff_30step_survived": survived_30,
+        "peak_handoff_acc_rad_s2": round(float(peak_acc), 4),
+        "avg_system2_latency_ms": avg_lat_ms,
+        "peak_vram_gb": peak_vram_gb,
+        "secondary_collision_count": int(secondary_collisions),
+    }
+    return record, frames
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Recovery MVP 统一隔离评测入口（mvp_spec_for_ai.md 4.2 节）")
+    parser.add_argument("--task", type=str, required=True)
+    parser.add_argument("--group", type=str, required=True, choices=list(VALID_GROUPS))
+    parser.add_argument("--split", type=str, required=True, choices=["test", "ood_unreachable"])
+    parser.add_argument("--env_mode", type=str, required=True, choices=["demo_clean", "demo_randomized"])
+    parser.add_argument("--playbook", type=str, default="none")
+    parser.add_argument("--out_dir", type=str, required=True)
+    parser.add_argument("--dp_ckpt", type=str, required=True)
+    parser.add_argument("--robotwin_root", type=str, required=True)
+    parser.add_argument("--seeds_file", type=str, default=None)
+    parser.add_argument("--stage0", action="store_true", help="读取 stage0 20 种子测试清单")
+    parser.add_argument("--vlm_model_path", type=str, default="Qwen/Qwen2.5-VL-3B-Instruct")
+    parser.add_argument("--quantization", type=str, default="bnb_nf4", choices=["bnb_nf4", "awq_marlin"])
+    parser.add_argument("--tau_var", type=float, default=0.12)
+    parser.add_argument("--save_videos", type=int, default=4, help="最多保存多少条代表性对比 MP4")
+    parser.add_argument("--min_free_vram_gb", type=float, default=16.0)
+    args = parser.parse_args()
+
+    constants = yaml.safe_load((REPO_ROOT / "recovery_mvp/configs/constants.yaml").read_text(encoding="utf-8"))
+    tasks_cfg = yaml.safe_load((REPO_ROOT / "recovery_mvp/configs/tasks_mvp.yaml").read_text(encoding="utf-8"))
+    task_name, task_info = resolve_task_entry(args.task, tasks_cfg)
+    max_steps = int(task_info["max_steps"])
+
+    # Guard 5: 共享显卡显存预检
+    try:
+        enforce_gpu_preflight(min_free_vram_gb=args.min_free_vram_gb, allowed_gpu_ids=(0, 1))
+    except GPUGuardError as exc:
+        print(f"[GPU_GUARD_BLOCKED] {exc}", file=sys.stderr)
+        return 2
+
+    # Guard 3: 强制只读测试/不可达种子校验 + 严禁加载 calib
+    split_section = task_info["stage0_splits" if args.stage0 else "stage1_splits"]
+    if args.seeds_file:
+        seed_path = Path(args.seeds_file)
+    else:
+        key = "test_file" if args.split == "test" else "ood_unreachable_file"
+        seed_path = REPO_ROOT / split_section[key]
+    calib_sibling = REPO_ROOT / split_section["calib_file"]
+    seed_doc = load_and_guard_eval_seeds(seed_path, expected_split=args.split, calib_sibling_path=calib_sibling)
+
+    # Guard 3 & 4: 强校验只读冻结 Playbook
+    playbook, pb_sha = load_and_guard_frozen_playbook(args.playbook, group=args.group)
+    enable_recovery, handoff_mode, use_vlm = group_control_policy(args.group)
+
+    dp_runner = FrozenDPRunner.from_checkpoint(args.dp_ckpt, robotwin_root=args.robotwin_root, require_ema=True)
+    vlm_client = None
+    if enable_recovery and use_vlm:
+        from recovery_mvp.system2.qwen3b_client import Qwen3BClient
+
+        vlm_client = Qwen3BClient(model_id=args.vlm_model_path, quantization=args.quantization, lazy_load=False)
+
+    detector = DualSourceAnomalyDetector.from_constants(constants, tau_var=args.tau_var) if enable_recovery else None
+    router = (
+        PlaybookRouter(
+            playbook,
+            require_frozen=True,
+            use_vlm=use_vlm,
+            table_z=float(constants["robot_calibration"]["table_z"]),
+        )
+        if (enable_recovery and playbook is not None)
+        else None
+    )
+    ik_gate = (
+        IKSafetyGate(calibration=constants["robot_calibration"], gate_cfg=constants["system1"]["ik_safety_gate"])
+        if enable_recovery
+        else None
+    )
+    prim_planner = UniversalPrimitivePlanner() if enable_recovery else None
+    handoff_ctrl = (
+        HandoffController(
+            handoff_mode=handoff_mode,
+            k_prefix=int(constants["system1"]["inpainting"]["k_prefix"]),
+            soft_mask_weights=constants["system1"]["inpainting"]["soft_mask_weights"],
+        )
+        if enable_recovery
+        else None
+    )
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    jsonl_path = out_dir / "episodes.jsonl"
+    vram_monitor = VRAMMonitor(
+        warning_gb=float(constants["gpu_guard"]["online_vram_warning_gb"]),
+        target_max_gb=float(constants["gpu_guard"]["online_vram_target_max_gb"]),
+    )
+
+    clean_env = CleanObsWrapper(
+        robotwin_root=args.robotwin_root,
+        task_name=task_name,
+        env_mode=args.env_mode,
+        max_steps=max_steps,
+    )
+    b_env = BudgetedEnvWrapper(clean_env, max_steps=max_steps)
+
+    saved_vids = 0
+    try:
+        for idx, seed in enumerate(seed_doc["seeds"]):
+            rec_vid = saved_vids < int(args.save_videos)
+            rec, frames = run_single_episode(
+                task_name=task_name,
+                group=args.group,
+                split=args.split,
+                seed=int(seed),
+                budgeted_env=b_env,
+                dp_runner=dp_runner,
+                detector=detector,
+                router=router,
+                vlm_client=vlm_client,
+                ik_gate=ik_gate,
+                prim_planner=prim_planner,
+                handoff_ctrl=handoff_ctrl,
+                calibration_cfg=constants["robot_calibration"],
+                playbook_sha256=pb_sha,
+                vram_monitor=vram_monitor,
+                record_video=rec_vid,
+            )
+            with jsonl_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            if rec_vid and frames:
+                _save_mp4(frames, out_dir / "videos" / f"{args.group}_{args.split}_seed{seed}.mp4")
+                saved_vids += 1
+            print(
+                f"[{args.group}] {task_name}/{args.split} seed={seed} ({idx + 1}/{len(seed_doc['seeds'])}) "
+                f"success={rec['success']} safe_abort={rec['aborted_safely']} steps={rec['total_steps']}/{max_steps} "
+                f"acc={rec['peak_handoff_acc_rad_s2']:.2f} lat={rec['avg_system2_latency_ms']:.1f}ms vram={rec['peak_vram_gb']:.2f}GB"
+            )
+    finally:
+        b_env.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

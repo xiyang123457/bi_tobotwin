@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""定量指标汇总与 Gate 1 / Gate 2 自动判定脚本（summarize_metrics.py）。
+
+严格对齐 mvp_spec_for_ai.md 4.3 节公式与 5 节门禁：
+1. 计算 5 项核心锁定指标：
+   - SR = mean(success)（在 split == "test" 上）
+   - Survival@30 = 发生至少 1 次交接回合中 handoff_30step_survived==True 的比例
+   - PeakHandoffAcc = 发生至少 1 次交接回合的 peak_handoff_acc_rad_s2 均值
+   - Latency_ms = 发生异常触发回合的 avg_system2_latency_ms 均值
+   - SafeAbstentionRate = split == "ood_unreachable" 上 mean(aborted_safely and secondary_collision_count == 0)
+2. 公平性审计：核对 G3 与 G4 是否共享同一 playbook_sha256，G1~G4 是否共享同一 dp_ckpt_sha256 与 max_steps；
+3. 自动执行 Gate 1（Stage 0 单任务探路）与 Gate 2（Stage 1 三任务对照）的 PASS / FIX / HARD_STOP 判定。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+
+
+def load_episodes_jsonl(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for p in paths:
+        fp = Path(p)
+        if fp.is_dir():
+            for child in sorted(fp.rglob("episodes.jsonl")):
+                records.extend(load_episodes_jsonl([child]))
+            continue
+        for raw in fp.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if line:
+                records.append(json.loads(line))
+    return records
+
+
+def compute_group_metrics(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """按 (task, group) 聚合计算全部锁定定量指标。"""
+    by_tg_test: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    by_tg_ood: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+
+    for r in records:
+        key = (str(r["task"]), str(r["group"]))
+        if str(r.get("split")) == "ood_unreachable":
+            by_tg_ood[key].append(r)
+        else:
+            by_tg_test[key].append(r)
+
+    all_keys = sorted(set(by_tg_test.keys()) | set(by_tg_ood.keys()))
+    summary: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+
+    for task, group in all_keys:
+        t_rows = by_tg_test.get((task, group), [])
+        o_rows = by_tg_ood.get((task, group), [])
+
+        sr = float(np.mean([1.0 if r["success"] else 0.0 for r in t_rows])) if t_rows else None
+        avg_steps = float(np.mean([int(r["total_steps"]) for r in t_rows])) if t_rows else None
+
+        handoff_rows = [r for r in t_rows if int(r.get("num_triggers", 0)) > 0 and r.get("handoff_30step_survived") is not None]
+        survival_30 = (
+            float(np.mean([1.0 if r["handoff_30step_survived"] else 0.0 for r in handoff_rows]))
+            if handoff_rows
+            else None
+        )
+        peak_acc = (
+            float(np.mean([float(r["peak_handoff_acc_rad_s2"]) for r in handoff_rows]))
+            if handoff_rows
+            else None
+        )
+
+        trig_rows = [r for r in t_rows if int(r.get("num_triggers", 0)) > 0]
+        latency_ms = (
+            float(np.mean([float(r["avg_system2_latency_ms"]) for r in trig_rows]))
+            if trig_rows
+            else 0.0
+        )
+
+        safe_abst = (
+            float(
+                np.mean(
+                    [
+                        1.0 if (bool(r.get("aborted_safely")) and int(r.get("secondary_collision_count", 0)) == 0) else 0.0
+                        for r in o_rows
+                    ]
+                )
+            )
+            if o_rows
+            else None
+        )
+        ood_collision_rate = (
+            float(np.mean([1.0 if int(r.get("secondary_collision_count", 0)) > 0 else 0.0 for r in o_rows]))
+            if o_rows
+            else None
+        )
+
+        all_rows = t_rows + o_rows
+        max_vram = max((float(r.get("peak_vram_gb", 0.0)) for r in all_rows), default=0.0)
+        pb_hashes = sorted({str(r.get("playbook_sha256")) for r in all_rows if r.get("playbook_sha256")})
+        dp_hashes = sorted({str(r.get("dp_ckpt_sha256")) for r in all_rows if r.get("dp_ckpt_sha256")})
+        max_steps_set = sorted({int(r.get("max_steps", 0)) for r in all_rows})
+
+        summary[task][group] = {
+            "n_test": len(t_rows),
+            "n_ood": len(o_rows),
+            "SR": None if sr is None else round(sr, 4),
+            "Survival_at_30": None if survival_30 is None else round(survival_30, 4),
+            "PeakHandoffAcc": None if peak_acc is None else round(peak_acc, 4),
+            "Latency_ms": round(latency_ms, 2),
+            "SafeAbstentionRate": None if safe_abst is None else round(safe_abst, 4),
+            "OODCollisionRate": None if ood_collision_rate is None else round(ood_collision_rate, 4),
+            "avg_steps": None if avg_steps is None else round(avg_steps, 2),
+            "max_peak_vram_gb": round(max_vram, 3),
+            "playbook_sha256": pb_hashes,
+            "dp_ckpt_sha256": dp_hashes,
+            "max_steps": max_steps_set,
+        }
+    return dict(summary)
+
+
+def check_fairness_invariants(summary: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
+    warnings: list[str] = []
+    for task, groups in summary.items():
+        dp_sets = {g: tuple(m["dp_ckpt_sha256"]) for g, m in groups.items() if m["dp_ckpt_sha256"]}
+        if len(set(dp_sets.values())) > 1:
+            warnings.append(f"[FAIRNESS] {task}: 各实验组 dp_ckpt_sha256 不一致: {dp_sets}")
+        ms_sets = {g: tuple(m["max_steps"]) for g, m in groups.items() if m["max_steps"]}
+        if len(set(ms_sets.values())) > 1:
+            warnings.append(f"[FAIRNESS] {task}: 各实验组 max_steps 不一致: {ms_sets}")
+        if "G3_calibrated_hardcut" in groups and "G4_calibrated_inpainting" in groups:
+            if groups["G3_calibrated_hardcut"]["playbook_sha256"] != groups["G4_calibrated_inpainting"]["playbook_sha256"]:
+                warnings.append(f"[FAIRNESS] {task}: G3 与 G4 未共享完全同一份冻结 playbook_sha256")
+        for g, m in groups.items():
+            if m["max_peak_vram_gb"] > 15.0:
+                warnings.append(f"[VRAM] {task}/{g}: 峰值显存 {m['max_peak_vram_gb']:.2f} GB > 15.0 GB 红线")
+    return warnings
+
+
+def evaluate_gate1_stage0(task_metrics: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """按 mvp_spec_for_ai.md 5 节执行 Gate 1（Stage 0 单任务探路）自动裁决。"""
+    g2 = task_metrics.get("G2_static_blind_hardcut")
+    g3 = task_metrics.get("G3_calibrated_hardcut")
+    g4 = task_metrics.get("G4_calibrated_inpainting")
+    if not (g2 and g3 and g4):
+        return {"verdict": "INCOMPLETE", "reasons": ["缺少 G2 / G3 / G4 完整结果"]}
+
+    sr_g2 = float(g2["SR"] or 0.0)
+    sr_g3 = float(g3["SR"] or 0.0)
+    delta_g3_g2 = sr_g3 - sr_g2
+
+    acc_g3 = g3["PeakHandoffAcc"]
+    acc_g4 = g4["PeakHandoffAcc"]
+    surv_g3 = g3["Survival_at_30"]
+    surv_g4 = g4["Survival_at_30"]
+
+    acc_improved = (acc_g3 is not None and acc_g4 is not None and acc_g3 > 0 and acc_g4 <= 0.70 * acc_g3)
+    surv_improved = (surv_g3 is not None and surv_g4 is not None and surv_g4 > surv_g3)
+
+    reasons: list[str] = [
+        f"SR(G3) - SR(G2) = {delta_g3_g2:+.2%} (G3={sr_g3:.2%}, G2={sr_g2:.2%})",
+        f"PeakHandoffAcc: G3={acc_g3}, G4={acc_g4}",
+        f"Survival@30: G3={surv_g3}, G4={surv_g4}",
+    ]
+
+    if delta_g3_g2 >= 0.20 and acc_improved and surv_improved:
+        return {"verdict": "PASS", "reasons": reasons}
+    if delta_g3_g2 <= 0.05 or (not acc_improved and not surv_improved):
+        return {"verdict": "HARD_STOP", "reasons": reasons}
+    return {"verdict": "FIX", "reasons": reasons}
+
+
+def evaluate_gate2_stage1(summary: dict[str, dict[str, dict[str, Any]]]) -> dict[str, Any]:
+    """按 mvp_spec_for_ai.md 5 节执行 Gate 2（Stage 1 三任务对照）自动裁决。"""
+    tasks = [
+        t
+        for t, gm in summary.items()
+        if all(g in gm for g in ("G1_frozen_dp", "G2_static_blind_hardcut", "G3_calibrated_hardcut", "G4_calibrated_inpainting"))
+    ]
+    if len(tasks) < 3:
+        return {"verdict": "INCOMPLETE", "reasons": [f"当前仅完成 {len(tasks)}/3 个完整 4 组任务"]}
+
+    monotonic_cnt = 0
+    g1_srs, g2_srs, g3_srs, g4_srs, lats, absts = [], [], [], [], [], []
+    for t in tasks:
+        gm = summary[t]
+        s1 = float(gm["G1_frozen_dp"]["SR"] or 0.0)
+        s2 = float(gm["G2_static_blind_hardcut"]["SR"] or 0.0)
+        s3 = float(gm["G3_calibrated_hardcut"]["SR"] or 0.0)
+        s4 = float(gm["G4_calibrated_inpainting"]["SR"] or 0.0)
+        if s4 > s3 > s2 > s1:
+            monotonic_cnt += 1
+        g1_srs.append(s1)
+        g2_srs.append(s2)
+        g3_srs.append(s3)
+        g4_srs.append(s4)
+        lats.append(float(gm["G4_calibrated_inpainting"]["Latency_ms"] or 0.0))
+        if gm["G4_calibrated_inpainting"]["SafeAbstentionRate"] is not None:
+            absts.append(float(gm["G4_calibrated_inpainting"]["SafeAbstentionRate"]))
+
+    d41 = float(np.mean(g4_srs) - np.mean(g1_srs))
+    d42 = float(np.mean(g4_srs) - np.mean(g2_srs))
+    d32 = float(np.mean(g3_srs) - np.mean(g2_srs))
+    d43 = float(np.mean(g4_srs) - np.mean(g3_srs))
+    mean_lat = float(np.mean(lats))
+    mean_abst = float(np.mean(absts)) if absts else 0.0
+
+    reasons = [
+        f"monotonic_ladder={monotonic_cnt}/{len(tasks)}",
+        f"mean SR(G4)-SR(G1)={d41:+.2%}, SR(G4)-SR(G2)={d42:+.2%}, SR(G3)-SR(G2)={d32:+.2%}, SR(G4)-SR(G3)={d43:+.2%}",
+        f"mean Latency_ms={mean_lat:.1f}ms, mean SafeAbstentionRate={mean_abst:.2%}",
+    ]
+    if d32 < 0.03 and d43 < 0.03:
+        return {"verdict": "HARD_STOP", "reasons": reasons}
+    if monotonic_cnt >= 2 and d41 >= 0.15 and d42 >= 0.08 and mean_lat < 100.0 and mean_abst >= 0.80:
+        return {"verdict": "PASS", "reasons": reasons}
+    return {"verdict": "FIX", "reasons": reasons}
+
+
+def format_markdown_table(summary: dict[str, dict[str, dict[str, Any]]]) -> str:
+    lines = [
+        "| Task | Group | Test N | SR | Survival@30 | PeakHandoffAcc | Latency (ms) | SafeAbstention | Peak VRAM (GB) |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+    ]
+    for task, gm in summary.items():
+        for group, m in gm.items():
+            sr_s = f"{m['SR'] * 100:.1f}%" if m["SR"] is not None else "-"
+            sv_s = f"{m['Survival_at_30'] * 100:.1f}%" if m["Survival_at_30"] is not None else "-"
+            ac_s = f"{m['PeakHandoffAcc']:.2f}" if m["PeakHandoffAcc"] is not None else "-"
+            ab_s = f"{m['SafeAbstentionRate'] * 100:.1f}%" if m["SafeAbstentionRate"] is not None else "-"
+            lines.append(
+                f"| {task} | {group} | {m['n_test']} | {sr_s} | {sv_s} | {ac_s} | {m['Latency_ms']:.1f} | {ab_s} | {m['max_peak_vram_gb']:.2f} |"
+            )
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="汇总 episodes.jsonl 定量指标并执行 Gate 1 / Gate 2 判定")
+    parser.add_argument("--inputs", type=str, nargs="+", required=True, help="episodes.jsonl 文件或包含它们的目录")
+    parser.add_argument("--gate", type=str, default="gate1", choices=["gate1", "gate2"])
+    parser.add_argument("--task", type=str, default="handover_block", help="gate1 目标单任务名")
+    parser.add_argument("--out_json", type=str, default=None)
+    args = parser.parse_args()
+
+    records = load_episodes_jsonl(args.inputs)
+    summary = compute_group_metrics(records)
+    fairness_warnings = check_fairness_invariants(summary)
+
+    if args.gate == "gate1":
+        gate_res = evaluate_gate1_stage0(summary.get(args.task, {}))
+    else:
+        gate_res = evaluate_gate2_stage1(summary)
+
+    print(format_markdown_table(summary))
+    print("\n=== Gate Verdict ===")
+    print(json.dumps({"gate": args.gate, "fairness_warnings": fairness_warnings, **gate_res}, indent=2, ensure_ascii=False))
+
+    if args.out_json:
+        out_p = Path(args.out_json)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(
+            json.dumps(
+                {"summary": summary, "fairness_warnings": fairness_warnings, "gate": args.gate, "verdict": gate_res},
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
