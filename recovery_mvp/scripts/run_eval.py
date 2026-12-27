@@ -216,6 +216,9 @@ def run_single_episode(
             _, sigma_dp = dp_runner.sample_action_chunks(n_samples=detector.n_var_samples)
 
         anom = detector.update(obs, last_action_14d=last_action, sigma_dp=sigma_dp)
+        hold_state = detector.get_steady_hold_state()
+        if budgeted_env.budget.total_steps % 10 == 0:
+            router.sync_stage(obs, vlm_client=None, steady_hold_state=hold_state, eval_visual=False)
         if not anom.triggered or anom.anomaly_type is None:
             continue
 
@@ -225,11 +228,15 @@ def run_single_episode(
             pending_handoff_step = None
 
         num_triggers += 1
+        router.sync_stage(obs, vlm_client=vlm_client, steady_hold_state=hold_state, eval_visual=True)
         route = router.route(
             anomaly_type=anom.anomaly_type,
             clean_obs=obs,
             vlm_client=vlm_client,
             override_handoff_mode=handoff_mode,
+            steady_hold_state=hold_state,
+            kinematics=budgeted_env.kinematics,
+            auto_sync_stage=False,
         )
         s2_latencies.append(float(route.latency_ms))
         vram_monitor.sample("after_s2_route")

@@ -344,7 +344,7 @@ def _sample_valid_playbook(*, frozen: bool = True, handoff_mode: str = "inpainti
         "task_name": "handover_block",
         "generation": "gen_1",
         "frozen": frozen,
-        "compiler_model": "gemini-4-neon-medium",
+        "compiler_model": "gemini-4-neon",
         "calibrated_on_seeds_sha256": "deadbeef" * 8,
         "stages": [
             {
@@ -583,13 +583,18 @@ def test_anomaly_detector_all_triggers_and_cooldown() -> None:
     tau_var = calibrate_tau_var_from_demos([0.04, 0.05, 0.06, 0.08, 0.10])
     assert abs(tau_var - float(np.quantile([0.04, 0.05, 0.06, 0.08, 0.10], 0.95) * 1.25)) < 1e-8
 
-    det = DualSourceAnomalyDetector(tau_var=tau_var, cooldown_steps=16)
+    det = DualSourceAnomalyDetector(tau_var=tau_var, cooldown_steps=16, w_stall_steps=15, empty_grasp_streak_steps=5)
     base_obs = {
         "qpos_14d": np.zeros(14, dtype=np.float64),
         "gripper_opening_left": 0.9,
         "gripper_opening_right": 0.9,
     }
-    # 1. 空抓：闭合指令持续 5 步 + 物理开度 0.02（0.0009m < 0.005m）
+    # 1. 空抓：先张开再主动切换为闭合指令持续 5 步 + 物理开度 0.02（0.0009m < 0.005m）
+    open_act = np.zeros(14, dtype=np.float64)
+    open_act[6] = 1.0
+    open_act[13] = 1.0
+    assert not det.update(base_obs, last_action_14d=open_act).triggered
+
     close_act = np.zeros(14, dtype=np.float64)
     close_act[6] = 0.0
     close_act[13] = 1.0
@@ -713,7 +718,7 @@ def test_system3_keyframe_extractor_compiler_and_agentchord_adapted(tmp_path: Pa
 
         def generate_json(self, prompt: str, images: Any, temperature: float = 0.0) -> tuple[dict[str, Any], dict[str, Any]]:
             self.calls += 1
-            meta = {"compiler_model": "gemini-4-neon-medium", "thinking_level": "MEDIUM", "api_calls": 1}
+            meta = {"compiler_model": "gemini-4-neon", "thinking_level": "MEDIUM", "api_calls": 1}
             if "Current Playbook" in prompt:
                 return {"rationale": "adjust radius", "stage_patches": [{"stage_id": "S1_left_grasp", "workspace_center_offset_range_m": 0.15}]}, meta
             if "COMPOSER" in prompt:

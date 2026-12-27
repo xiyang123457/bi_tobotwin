@@ -179,12 +179,23 @@ def _run_calibration_episode_collect_slice(
             _, sigma_dp = dp_runner.sample_action_chunks(n_samples=detector.n_var_samples)
 
         anom = detector.update(obs, last_action_14d=last_action, sigma_dp=sigma_dp)
+        hold_state = detector.get_steady_hold_state()
+        if budgeted_env.budget.total_steps % 10 == 0:
+            router.sync_stage(obs, vlm_client=None, steady_hold_state=hold_state, eval_visual=False)
         if not anom.triggered or anom.anomaly_type is None:
             continue
 
         last_anomaly = anom.anomaly_type
         last_frames = (last_frames + [obs["rgb_head"].copy()])[-4:]
-        route = router.route(anomaly_type=anom.anomaly_type, clean_obs=obs, vlm_client=vlm_client)
+        router.sync_stage(obs, vlm_client=vlm_client, steady_hold_state=hold_state, eval_visual=True)
+        route = router.route(
+            anomaly_type=anom.anomaly_type,
+            clean_obs=obs,
+            vlm_client=vlm_client,
+            steady_hold_state=hold_state,
+            kinematics=budgeted_env.kinematics,
+            auto_sync_stage=False,
+        )
         if route.safe_abort:
             exit_reason = f"safe_abort:{route.abort_reason}"
             break
@@ -376,7 +387,11 @@ def main() -> int:
     detector = DualSourceAnomalyDetector.from_constants(constants)
     ik_gate = IKSafetyGate(calibration=constants["robot_calibration"], gate_cfg=constants["system1"]["ik_safety_gate"])
     prim_planner = UniversalPrimitivePlanner()
-    handoff_ctrl = HandoffController(handoff_mode="inpainting")
+    handoff_ctrl = HandoffController(
+        handoff_mode="inpainting",
+        k_prefix=int(constants["system1"]["inpainting"]["k_prefix"]),
+        soft_mask_weights=constants["system1"]["inpainting"]["soft_mask_weights"],
+    )
     b_env = BudgetedEnvWrapper(clean_env, max_steps=max_steps)
 
     try:

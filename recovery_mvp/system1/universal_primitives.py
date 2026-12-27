@@ -23,6 +23,7 @@ import numpy as np
 from .ik_safety_gate import IKSafetyGate, resample_joint_segment
 
 ArmSide = Literal["left", "right"]
+AlignArmArg = Literal["left", "right", "both"]
 
 ALLOWED_UNIVERSAL_PRIMITIVES: frozenset[str] = frozenset(
     {
@@ -220,24 +221,136 @@ def yield_to_safe(
     return _pack_arm_segment_14d(q_cur, arm, smooth_seg, grip_cmd), True
 
 
+def _plan_single_arm_joint_reset(
+    q_cur: np.ndarray,
+    arm: ArmSide,
+    tgt_arm_q: np.ndarray,
+    *,
+    ctx: PrimitiveContext,
+    t_z: float,
+    allow_close_arms: bool,
+) -> tuple[np.ndarray, bool]:
+    """在关节空间生成经过 IKSafetyGate 全程预检的单臂吸引域复位轨迹段（[T, 6]）。"""
+    cur_arm_q = q_cur[0:6] if arm == "left" else q_cur[7:13]
+    raw_interp = np.linspace(cur_arm_q, tgt_arm_q, num=16)[1:]
+    smooth_seg = resample_joint_segment(raw_interp, max_joint_step_rad=ctx.ik_gate.max_joint_step_rad)
+    ok_tr, code_tr, _ = ctx.ik_gate.check_joint_trajectory(
+        ctx.kinematics,
+        arm,
+        smooth_seg,
+        other_arm_ee_xyz=ctx.other_ee_xyz(arm),
+        table_z_override=t_z,
+        allow_close_arms=allow_close_arms,
+    )
+    if ok_tr:
+        return smooth_seg, True
+
+    # 若直线关节插值触及桌面净空，则先沿 +Z 安全抬离后再关节复位（全程仍经 IKSafetyGate 严格预检）
+    if code_tr == "TABLE_CLEARANCE_VIOLATED":
+        ee = ctx.ee_pose(arm)
+        lift_z = min(ctx.ik_gate.z_max - 0.03, max(float(ee[2]) + 0.06, t_z + 0.10))
+        wp_lift = np.concatenate([ee[:2], [lift_z], ctx.topdown_quat(arm)])
+        gate_lift = ctx.ik_gate.verify_waypoint_chain(
+            ctx.kinematics,
+            arm,
+            [wp_lift],
+            other_arm_ee_xyz=ctx.other_ee_xyz(arm),
+            table_z_override=t_z,
+            allow_close_arms=allow_close_arms,
+        )
+        if gate_lift.feasible and gate_lift.planned_arm_segments:
+            lift_seg = gate_lift.planned_arm_segments[0]
+            mid_q = lift_seg[-1]
+            raw_interp2 = np.linspace(mid_q, tgt_arm_q, num=16)[1:]
+            smooth_seg2 = resample_joint_segment(raw_interp2, max_joint_step_rad=ctx.ik_gate.max_joint_step_rad)
+            ok_tr2, _, _ = ctx.ik_gate.check_joint_trajectory(
+                ctx.kinematics,
+                arm,
+                smooth_seg2,
+                other_arm_ee_xyz=ctx.other_ee_xyz(arm),
+                table_z_override=t_z,
+                allow_close_arms=allow_close_arms,
+            )
+            if ok_tr2:
+                return np.concatenate([lift_seg, smooth_seg2], axis=0), True
+
+    return np.zeros((0, 6), dtype=np.float64), False
+
+
 def align_to_pose(
     qpos_curr: np.ndarray,
-    arm: ArmSide,
-    target_xyz: np.ndarray,
+    arm: AlignArmArg,
+    target_xyz: np.ndarray | None = None,
     pre_offset_z: float = 0.08,
     approach_rpy: np.ndarray | None = None,
+    target_qpos_14d: np.ndarray | None = None,
     *,
     ctx: PrimitiveContext,
     allow_close_arms: bool = False,
 ) -> tuple[np.ndarray, bool]:
-    """原语 3：基于 IK 安全预检将末端移至 target_xyz + [0, 0, pre_offset_z] 预备姿态。"""
+    """原语 3：支持笛卡尔预备位对齐或关节空间吸引域关键帧锚点安全复位（保留夹爪持物保护）。"""
     q_cur = np.asarray(qpos_curr, dtype=np.float64).reshape(14).copy()
+    t_z = ctx.ik_gate.table_z if ctx.table_z_estimate is None else float(ctx.table_z_estimate)
+
+    # 模式 A：Reset-to-Basin 关节空间锚点安全复位（由 PlaybookRouter 绑定 $stage_anchor_qpos）
+    if target_qpos_14d is not None:
+        tgt_q14 = np.asarray(target_qpos_14d, dtype=np.float64).reshape(14)
+        if not np.all(np.isfinite(tgt_q14)):
+            return _empty_traj(), False
+
+        if arm == "both":
+            seg_l, ok_l = _plan_single_arm_joint_reset(
+                q_cur, "left", tgt_q14[0:6], ctx=ctx, t_z=t_z, allow_close_arms=allow_close_arms
+            )
+            seg_r, ok_r = _plan_single_arm_joint_reset(
+                q_cur, "right", tgt_q14[7:13], ctx=ctx, t_z=t_z, allow_close_arms=allow_close_arms
+            )
+            if not (ok_l and ok_r):
+                return _empty_traj(), False
+            n_max = max(seg_l.shape[0], seg_r.shape[0])
+            if seg_l.shape[0] < n_max:
+                seg_l = np.concatenate([seg_l, np.repeat(seg_l[-1:], n_max - seg_l.shape[0], axis=0)], axis=0)
+            if seg_r.shape[0] < n_max:
+                seg_r = np.concatenate([seg_r, np.repeat(seg_r[-1:], n_max - seg_r.shape[0], axis=0)], axis=0)
+
+            # 同步运动时逐帧核查双臂末端最小安全间距
+            if not allow_close_arms:
+                for step_i in range(n_max):
+                    fk_l = ctx.kinematics.compute_fk_world("left", seg_l[step_i])
+                    fk_r = ctx.kinematics.compute_fk_world("right", seg_r[step_i])
+                    if fk_l is not None and fk_r is not None:
+                        sep = float(np.linalg.norm(fk_l[:3] - fk_r[:3]))
+                        if sep < ctx.ik_gate.min_dual_arm_dist_m:
+                            return _empty_traj(), False
+
+            grip_l = _preserve_grip_cmd(q_cur, "left", ctx.open_cmd, ctx.close_cmd)
+            grip_r = _preserve_grip_cmd(q_cur, "right", ctx.open_cmd, ctx.close_cmd)
+            out = np.repeat(q_cur.reshape(1, 14), n_max, axis=0)
+            out[:, 0:6] = seg_l
+            out[:, 6] = grip_l
+            out[:, 7:13] = seg_r
+            out[:, 13] = grip_r
+            return out, True
+
+        if arm not in ("left", "right"):
+            return _empty_traj(), False
+        tgt_arm_q = tgt_q14[0:6] if arm == "left" else tgt_q14[7:13]
+        seg, ok_seg = _plan_single_arm_joint_reset(
+            q_cur, arm, tgt_arm_q, ctx=ctx, t_z=t_z, allow_close_arms=allow_close_arms
+        )
+        if not ok_seg:
+            return _empty_traj(), False
+        grip_cmd = _preserve_grip_cmd(q_cur, arm, ctx.open_cmd, ctx.close_cmd)
+        return _pack_arm_segment_14d(q_cur, arm, seg, grip_cmd), True
+
+    # 模式 B：笛卡尔末端预备姿态对齐
+    if target_xyz is None or arm not in ("left", "right"):
+        return _empty_traj(), False
     tgt = np.asarray(target_xyz, dtype=np.float64).reshape(3)
     if not np.all(np.isfinite(tgt)):
         return _empty_traj(), False
 
     quat = ctx.topdown_quat(arm) if approach_rpy is None else _euler_rpy_to_quat_wxyz(np.asarray(approach_rpy, dtype=np.float64))
-    t_z = ctx.ik_gate.table_z if ctx.table_z_estimate is None else float(ctx.table_z_estimate)
     goal_xyz = tgt + np.array([0.0, 0.0, float(pre_offset_z)], dtype=np.float64)
     goal_xyz[2] = min(ctx.ik_gate.z_max - 0.03, max(goal_xyz[2], t_z + ctx.ik_gate.table_z_clearance_m + 0.01))
     wp_goal = np.concatenate([goal_xyz, quat])
@@ -266,7 +379,7 @@ def push_to_region(
     *,
     ctx: PrimitiveContext,
 ) -> tuple[np.ndarray, bool]:
-    """原语 4：闭爪从 src_xyz 沿 src->dst 反向退 0.04m 下压，将目标水平推回 dst_xyz 后抬起。"""
+    """原语 4：闭爪从 src_xyz 沿 src->dst 反向退避下压，将目标水平推回 dst_xyz 后抬起（全程经 IKSafetyGate 严格预检）。"""
     q_cur = np.asarray(qpos_curr, dtype=np.float64).reshape(14).copy()
     src = np.asarray(src_xyz, dtype=np.float64).reshape(3)
     dst = np.asarray(dst_xyz, dtype=np.float64).reshape(3)
@@ -280,34 +393,54 @@ def push_to_region(
     dir_xy = delta_xy / norm_xy
 
     t_z = ctx.ik_gate.table_z if ctx.table_z_estimate is None else float(ctx.table_z_estimate)
-    contact_z = max(t_z + ctx.ik_gate.table_z_clearance_m + 0.015, float(src[2]))
-    high_z = min(ctx.ik_gate.z_max - 0.03, contact_z + float(clearance_z))
-
-    start_xy = src[:2] - 0.04 * dir_xy
-    end_xy = dst[:2]
+    min_contact_z = t_z + ctx.ik_gate.table_z_clearance_m + 0.015
+    contact_z = min(ctx.ik_gate.z_max - 0.08, max(min_contact_z, float(src[2])))
     quat = ctx.topdown_quat(arm)
 
-    wp_pre = np.concatenate([start_xy, [high_z], quat])
-    wp_down = np.concatenate([start_xy, [contact_z], quat])
-    wp_push = np.concatenate([end_xy, [contact_z], quat])
-    wp_lift = np.concatenate([end_xy, [high_z], quat])
-
-    gate = ctx.ik_gate.verify_waypoint_chain(
-        ctx.kinematics,
-        arm,
-        [wp_pre, wp_down, wp_push, wp_lift],
-        other_arm_ee_xyz=ctx.other_ee_xyz(arm),
-        table_z_override=t_z,
-        allow_close_arms=False,
+    # 通用几何自适应备选序列：当严格默认偏置在工作区边缘不可达时，仅在合法物理边界内做小步退避与推进预检
+    # 严禁绕过 IKSafetyGate 碰撞、关节限位与桌面净空红线
+    base_clear = float(clearance_z)
+    candidates = (
+        {"backoff": 0.04, "frac": 1.00, "clear": base_clear},
+        {"backoff": 0.025, "frac": 1.00, "clear": min(base_clear, 0.05)},
+        {"backoff": 0.025, "frac": 0.65, "clear": min(base_clear, 0.045)},
+        {"backoff": 0.02, "frac": 0.45, "clear": min(base_clear, 0.04)},
     )
-    if not gate.feasible or len(gate.planned_arm_segments) != 4:
+
+    chosen_segments: list[np.ndarray] | None = None
+    for cand in candidates:
+        backoff_m = float(cand["backoff"])
+        push_frac = float(cand["frac"])
+        eff_clear = float(cand["clear"])
+        high_z = min(ctx.ik_gate.z_max - 0.03, contact_z + eff_clear)
+        start_xy = src[:2] - backoff_m * dir_xy
+        end_xy = src[:2] + push_frac * delta_xy
+
+        wp_pre = np.concatenate([start_xy, [high_z], quat])
+        wp_down = np.concatenate([start_xy, [contact_z], quat])
+        wp_push = np.concatenate([end_xy, [contact_z], quat])
+        wp_lift = np.concatenate([end_xy, [high_z], quat])
+
+        gate = ctx.ik_gate.verify_waypoint_chain(
+            ctx.kinematics,
+            arm,
+            [wp_pre, wp_down, wp_push, wp_lift],
+            other_arm_ee_xyz=ctx.other_ee_xyz(arm),
+            table_z_override=t_z,
+            allow_close_arms=False,
+        )
+        if gate.feasible and len(gate.planned_arm_segments) == 4:
+            chosen_segments = gate.planned_arm_segments
+            break
+
+    if chosen_segments is None:
         return _empty_traj(), False
 
     parts: list[np.ndarray] = []
     # 先闭合夹爪再执行推回动作
     parts.append(_pack_gripper_hold_14d(q_cur, arm, ctx.close_cmd, max(3, ctx.gripper_actuate_steps // 2)))
     q_cur = parts[-1][-1].copy()
-    for seg in gate.planned_arm_segments:
+    for seg in chosen_segments:
         packed = _pack_arm_segment_14d(q_cur, arm, seg, ctx.close_cmd)
         parts.append(packed)
         q_cur = packed[-1].copy()
@@ -400,12 +533,17 @@ class UniversalPrimitivePlanner:
         elif primitive_name == "yield_to_safe":
             traj, ok = yield_to_safe(qpos_curr, arm=args["arm"], ctx=ctx)
         elif primitive_name == "align_to_pose":
+            raw_qpos = args.get("target_qpos")
+            if raw_qpos is None:
+                raw_qpos = args.get("target_qpos_14d")
+            raw_xyz = args.get("target_xyz")
             traj, ok = align_to_pose(
                 qpos_curr,
                 arm=args["arm"],
-                target_xyz=np.asarray(args["target_xyz"], dtype=np.float64),
+                target_xyz=None if raw_xyz is None else np.asarray(raw_xyz, dtype=np.float64),
                 pre_offset_z=float(args.get("pre_offset_z", 0.08)),
                 approach_rpy=None if args.get("approach_rpy") is None else np.asarray(args["approach_rpy"], dtype=np.float64),
+                target_qpos_14d=None if raw_qpos is None else np.asarray(raw_qpos, dtype=np.float64),
                 ctx=ctx,
                 allow_close_arms=bool(args.get("allow_close_arms", False)),
             )

@@ -2,7 +2,7 @@
 # Recovery MVP Global Constants (LOCKED — aligned with mvp_spec_for_ai.md)
 # ==============================================================================
 schema_version: "1.0"
-mvp_version: "v1.0"
+mvp_version: "v1.1"
 target_venue: "IROS_2027"
 platform: "RoboTwin2.0_SAPIEN_AlohaAgileX_14D"
 
@@ -54,7 +54,7 @@ system1:
     - "inpainting"
   inpainting:
     k_prefix: 4
-    soft_mask_weights: [1.0, 1.0, 0.85, 0.65]
+    soft_mask_weights: [1.0, 0.75, 0.50, 0.25]
   ik_safety_gate:
     pos_err_max_m: 0.008
     rot_err_max_rad: 0.08
@@ -82,19 +82,24 @@ system2:
     - "right_wrist"
   latency_target_ms: 100.0
   kv_cache_reuse: true
-  grounding_2d_max_new_tokens: 8
+  grounding_2d_max_new_tokens: 32
   grounding_3d:
     patch_size_px: 5
     depth_min_m: 0.05
     depth_max_m: 3.0
     max_allowed_error_m: 0.025
   anomaly_detector:
-    w_stall_steps: 15
+    w_stall_steps: 35
     stall_qpos_inf_rad: 0.015
-    empty_grasp_streak_steps: 5
+    empty_grasp_streak_steps: 9
     d_empty_default_m: 0.005
     slip_drop_window_steps: 10
     slip_drop_delta_m: 0.008
+    steady_hold_min_steps: 6
+    steady_hold_max_delta_m: 0.002
+    steady_hold_max_ratio: 0.85
+    arm_active_disp_rad: 0.04
+    arm_active_window_steps: 15
     k_var_chunks: 4
     n_var_samples: 4
     var_demo_quantile: 0.95
@@ -104,7 +109,7 @@ system2:
 
 # System 3: 云端离线策略接地编译与校准（零权重训练）
 system3:
-  compiler_model: "gemini-4-neon-medium"
+  compiler_model: "gemini-4-neon"
   thinking_level: "MEDIUM"
   allow_model_fallback: false
   max_retries: 5

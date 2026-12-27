@@ -286,14 +286,23 @@ class FrozenDPRunner:
         feat = self.policy.obs_encoder(this_nobs)
         return feat.reshape(B, -1)
 
+    def _has_action_normalizer(self) -> bool:
+        norm = getattr(self.policy, "normalizer", None)
+        if norm is None:
+            return False
+        params_dict = getattr(norm, "params_dict", None)
+        if params_dict is not None:
+            return "action" in params_dict
+        return "action" in norm
+
     def normalize_actions(self, actions_14d: np.ndarray) -> torch.Tensor:
         t = torch.as_tensor(np.asarray(actions_14d, dtype=np.float32), device=self.device)
-        if hasattr(self.policy, "normalizer") and "action" in self.policy.normalizer:
+        if self._has_action_normalizer():
             return self.policy.normalizer["action"].normalize(t)
         return t
 
     def unnormalize_actions(self, nactions: torch.Tensor) -> np.ndarray:
-        if hasattr(self.policy, "normalizer") and "action" in self.policy.normalizer:
+        if self._has_action_normalizer():
             out = self.policy.normalizer["action"].unnormalize(nactions)
         else:
             out = nactions
@@ -352,10 +361,17 @@ class FrozenDPRunner:
         n_samples: int = 4,
         generator: torch.Generator | None = None,
     ) -> tuple[np.ndarray, float]:
-        """批量并行采样 N_var 条未来动作块并计算 RMS 标准差 sigma_dp（零训练 OOD 预警）。"""
+        """批量并行采样 N_var 条未来动作块并计算 RMS 标准差 sigma_dp（零训练、零全局 RNG 副作用 OOD 预警）。"""
         self.assert_frozen()
         n = max(2, int(n_samples))
-        full_batch = self._run_ddim_batch(batch_size=n, generator=generator)  # (N, H, 14)
+        # 使用独立局部 Generator 进行只读 OOD 方差探测，严禁污染主策略全局 torch/CUDA RNG 流
+        if generator is None:
+            local_gen = torch.Generator(device=self.device)
+            local_gen.manual_seed(100003 + int(self.chunk_cycle_idx) * 97 + int(self.dp_infer_calls))
+            use_gen = local_gen
+        else:
+            use_gen = generator
+        full_batch = self._run_ddim_batch(batch_size=n, generator=use_gen)  # (N, H, 14)
         self.dp_infer_calls += 1
         start = min(max(0, self.n_obs_steps - 1), max(0, full_batch.shape[1] - self.n_action_steps))
         end = min(full_batch.shape[1], start + self.n_action_steps)
