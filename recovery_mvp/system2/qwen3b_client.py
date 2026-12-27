@@ -4,9 +4,9 @@
 1. 单一本地常驻模型 Qwen2.5-VL-3B-Instruct（支持 4-bit AWQ/Marlin 与 bitsandbytes NF4 后端切换）；
    不额外加载 GroundingDINO / FastSAM；
 2. 语义谓词（Yes/No）：严格单次前向提取 Yes/No logits（无自回归循环），输出明确概率与布尔判定；
-3. 2D 定位：按需输出极短目标 2D 中心点 (u, v) 或框 [x1, y1, x2, y2]（Qwen2.5-VL 原生像素坐标系）；
+3. 2D 定位：按需输出极短目标 2D 边界框 [x1, y1, x2, y2] 或中心点 (u, v)（Qwen2.5-VL 原生像素坐标系）；
 4. 视觉 KV-Cache 单帧复用：同一异常触发时刻的 head_camera 帧仅编码一次，跨多个谓词复用缓存加速；
-5. 禁止静默兜底：任何解析失败返回明确错误码 PARSE_FAIL，严禁捕获异常后伪造坐标或调用特权真值。
+5. 禁止静默兜底：任何解析失败或截断输出返回明确错误码 PARSE_FAIL，严禁捕获异常后伪造坐标或调用特权真值。
 """
 from __future__ import annotations
 
@@ -40,10 +40,54 @@ class Grounding2DResult:
     error_code: str | None = None
 
 
-_BBOX_RE = re.compile(
+_BBOX_BRACKET_RE = re.compile(
     r"\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]"
 )
-_PAIR_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)")
+_BBOX_PAREN_RE = re.compile(
+    r"\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)"
+)
+_BBOX_PLAIN_RE = re.compile(
+    r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$"
+)
+_PAIR_EXACT_RE = re.compile(
+    r"^\s*[\(\[]?\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(-?\d+(?:\.\d+)?)\s*[\)\]]?\s*$"
+)
+_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _validate_bbox(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    *,
+    img_w: int,
+    img_h: int,
+) -> tuple[tuple[float, float] | None, tuple[float, float, float, float] | None, Literal["pixel", "normalized"], str | None]:
+    if x2 <= x1 or y2 <= y1:
+        return None, None, "pixel", "PARSE_FAIL"
+    coord_mode: Literal["pixel", "normalized"] = (
+        "normalized" if max(x2, y2) <= 1.0 and min(x1, y1) >= 0.0 else "pixel"
+    )
+    if coord_mode == "pixel" and (x1 < 0 or y1 < 0 or x2 > img_w * 1.05 or y2 > img_h * 1.05):
+        return None, None, "pixel", "PARSE_FAIL"
+    cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+    return (cx, cy), (x1, y1, x2, y2), coord_mode, None
+
+
+def _validate_point(
+    u: float,
+    v: float,
+    *,
+    img_w: int,
+    img_h: int,
+) -> tuple[tuple[float, float] | None, None, Literal["pixel", "normalized"], str | None]:
+    coord_mode: Literal["pixel", "normalized"] = (
+        "normalized" if (0.0 <= u <= 1.0 and 0.0 <= v <= 1.0) else "pixel"
+    )
+    if coord_mode == "pixel" and (u < 0 or v < 0 or u > img_w * 1.05 or v > img_h * 1.05):
+        return None, None, "pixel", "PARSE_FAIL"
+    return (u, v), None, coord_mode, None
 
 
 def parse_2d_location_text(
@@ -52,31 +96,38 @@ def parse_2d_location_text(
     img_w: int,
     img_h: int,
 ) -> tuple[tuple[float, float] | None, tuple[float, float, float, float] | None, Literal["pixel", "normalized"], str | None]:
-    """解析 Qwen2.5-VL 2D 点或框输出，解析失败严格返回 PARSE_FAIL（禁止静默兜底）。"""
+    """解析 Qwen2.5-VL 2D 框或单点输出，解析失败或截断畸形严格返回 PARSE_FAIL（禁止静默兜底）。"""
     text = (raw_text or "").strip()
     if not text:
         return None, None, "pixel", "PARSE_FAIL"
 
-    m_box = _BBOX_RE.search(text)
+    # 1. 截断/畸形前置拦截：括号不闭合或以未完成分隔符结尾直接返回 PARSE_FAIL
+    if (
+        text.count("[") != text.count("]")
+        or text.count("(") != text.count(")")
+        or text.count("{") != text.count("}")
+        or text.endswith((",", ".", "-", ":", "["))
+    ):
+        return None, None, "pixel", "PARSE_FAIL"
+
+    # 2. 优先匹配完整 4 坐标框 [x1, y1, x2, y2] 或 (x1, y1, x2, y2) 并取中心点
+    m_box = _BBOX_BRACKET_RE.search(text) or _BBOX_PAREN_RE.search(text)
     if m_box:
         x1, y1, x2, y2 = [float(m_box.group(i)) for i in range(1, 5)]
-        if x2 <= x1 or y2 <= y1:
-            return None, None, "pixel", "PARSE_FAIL"
-        coord_mode: Literal["pixel", "normalized"] = (
-            "normalized" if max(x2, y2) <= 1.0 and min(x1, y1) >= 0.0 else "pixel"
-        )
-        if coord_mode == "pixel" and (x1 < 0 or y1 < 0 or x2 > img_w * 1.05 or y2 > img_h * 1.05):
-            return None, None, "pixel", "PARSE_FAIL"
-        cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
-        return (cx, cy), (x1, y1, x2, y2), coord_mode, None
+        return _validate_bbox(x1, y1, x2, y2, img_w=img_w, img_h=img_h)
 
-    m_pt = _PAIR_RE.search(text)
-    if m_pt:
+    # 3. 其次匹配无括号但完整合法的 4 坐标序列 x1,y1,x2,y2
+    m_plain_box = _BBOX_PLAIN_RE.match(text)
+    if m_plain_box:
+        x1, y1, x2, y2 = [float(m_plain_box.group(i)) for i in range(1, 5)]
+        return _validate_bbox(x1, y1, x2, y2, img_w=img_w, img_h=img_h)
+
+    # 4. 严格单点坐标：仅当整段输出为明确单点（恰好 2 个数值）时才解析为 (u, v)，
+    #    严禁从 3/4 个截断数值中静默截取前两个数当作左上角点。
+    m_pt = _PAIR_EXACT_RE.match(text)
+    if m_pt and len(_NUM_RE.findall(text)) == 2:
         u, v = float(m_pt.group(1)), float(m_pt.group(2))
-        coord_mode = "normalized" if (0.0 <= u <= 1.0 and 0.0 <= v <= 1.0) else "pixel"
-        if coord_mode == "pixel" and (u < 0 or v < 0 or u > img_w * 1.05 or v > img_h * 1.05):
-            return None, None, "pixel", "PARSE_FAIL"
-        return (u, v), None, coord_mode, None
+        return _validate_point(u, v, img_w=img_w, img_h=img_h)
 
     return None, None, "pixel", "PARSE_FAIL"
 
@@ -86,6 +137,21 @@ def _to_pil_rgb(img: np.ndarray | Image.Image) -> Image.Image:
         return img.convert("RGB")
     arr = np.asarray(img, dtype=np.uint8)
     return Image.fromarray(arr, mode="RGB")
+
+
+def _extract_eos_ids(tokenizer: Any, model: Any) -> set[int]:
+    eos_ids: set[int] = set()
+    for candidate in (
+        getattr(tokenizer, "eos_token_id", None),
+        getattr(getattr(model, "generation_config", None), "eos_token_id", None),
+    ):
+        if isinstance(candidate, int):
+            eos_ids.add(int(candidate))
+        elif isinstance(candidate, (list, tuple, set)):
+            for x in candidate:
+                if isinstance(x, int):
+                    eos_ids.add(int(x))
+    return eos_ids
 
 
 class Qwen3BClient:
@@ -98,7 +164,7 @@ class Qwen3BClient:
         quantization: Literal["bnb_nf4", "awq_marlin"] = "bnb_nf4",
         min_pixels: int = 240 * 320,
         max_pixels: int = 240 * 320,
-        grounding_max_new_tokens: int = 12,
+        grounding_max_new_tokens: int = 32,
         lazy_load: bool = True,
     ) -> None:
         self.model_id = str(model_id)
@@ -230,7 +296,7 @@ class Qwen3BClient:
         image: np.ndarray | Image.Image,
         target_description: str = "target manipulation object",
     ) -> Grounding2DResult:
-        """按需输出极短目标 2D 像素中心点或框，解析失败严格返回 PARSE_FAIL。"""
+        """按需输出目标 2D 边界框 [x1, y1, x2, y2] 或单点 (u, v)，解析失败或截断严格返回 PARSE_FAIL。"""
         import torch
 
         if self.model is None or self.processor is None:
@@ -245,8 +311,11 @@ class Qwen3BClient:
                     {
                         "type": "text",
                         "text": (
-                            f"Locate the requested object in this {img_w}x{img_h} image. "
-                            "Output ONLY pixel center coordinates as 'u,v' (integers), nothing else."
+                            f"Locate the requested object in this {img_w}x{img_h} image "
+                            f"(width={img_w}, height={img_h}). "
+                            f"Output ONLY one 2D bounding box in pixel coordinates as [x1, y1, x2, y2] "
+                            f"(integers with 0 <= x1 < x2 <= {img_w} and 0 <= y1 < y2 <= {img_h}), "
+                            "or a single center point as (u, v). Output nothing else."
                         ),
                     }
                 ],
@@ -255,7 +324,10 @@ class Qwen3BClient:
                 "role": "user",
                 "content": [
                     {"type": "image", "image": pil_img},
-                    {"type": "text", "text": f"Locate: {target_description}. Output ONLY u,v:"},
+                    {
+                        "type": "text",
+                        "text": f"Locate: {target_description}. Output ONLY [x1, y1, x2, y2] or (u, v):",
+                    },
                 ],
             },
         ]
@@ -279,7 +351,26 @@ class Qwen3BClient:
         dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         prompt_len = int(inputs["input_ids"].shape[1])
-        raw_text = self.processor.tokenizer.decode(gen_ids[0, prompt_len:], skip_special_tokens=True).strip()
+        gen_tokens = gen_ids[0, prompt_len:]
+        raw_text = self.processor.tokenizer.decode(gen_tokens, skip_special_tokens=True).strip()
+
+        eos_ids = _extract_eos_ids(self.processor.tokenizer, self.model)
+        truncated = (
+            int(gen_tokens.shape[0]) >= int(self.grounding_max_new_tokens)
+            and int(gen_tokens.shape[0]) > 0
+            and (not eos_ids or int(gen_tokens[-1].item()) not in eos_ids)
+        )
+        if truncated:
+            return Grounding2DResult(
+                ok=False,
+                point_uv=None,
+                bbox_xyxy=None,
+                coord_mode="pixel",
+                latency_ms=dt_ms,
+                raw_text=raw_text,
+                error_code="PARSE_FAIL",
+            )
+
         pt, bbox, cmode, err = parse_2d_location_text(raw_text, img_w=img_w, img_h=img_h)
         if err is not None:
             return Grounding2DResult(

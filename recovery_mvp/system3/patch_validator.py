@@ -37,10 +37,19 @@ ALLOWED_3D_PLACEHOLDERS: frozenset[str] = frozenset(
     }
 )
 
+ALLOWED_QPOS_PLACEHOLDERS: frozenset[str] = frozenset(
+    {
+        "$stage_anchor_qpos",
+    }
+)
+
 ALLOWED_CAMERAS: frozenset[str] = frozenset({"head_camera", "left_wrist", "right_wrist"})
 ALLOWED_HANDOFF_MODES: frozenset[str] = frozenset({"hard_cut", "inpainting"})
 POSITIONAL_ARG_KEYS: frozenset[str] = frozenset(
     {"target_xyz", "src_xyz", "dst_xyz", "xyz", "pos", "position", "point", "center", "goal_xyz"}
+)
+QPOS_ARG_KEYS: frozenset[str] = frozenset(
+    {"target_qpos", "target_qpos_14d", "qpos", "qpos_14d", "joint_target"}
 )
 
 SCALAR_BOUNDS: dict[str, tuple[float, float]] = {
@@ -84,6 +93,12 @@ def _is_numeric_3vec(val: Any) -> bool:
     return all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in val)
 
 
+def _is_numeric_array(val: Any, *, min_len: int = 4) -> bool:
+    if not isinstance(val, (list, tuple)) or len(val) < min_len:
+        return False
+    return all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in val)
+
+
 def _check_scalar_bound(key: str, val: Any, path: str, errors: list[ValidationErrorItem]) -> None:
     if key not in SCALAR_BOUNDS:
         return
@@ -120,12 +135,37 @@ def _lint_action_args(args: dict[str, Any], path: str, errors: list[ValidationEr
                         f"位置参数 '{v}' 非法，仅允许符号占位符 {sorted(ALLOWED_3D_PLACEHOLDERS)}",
                     )
                 )
+        elif k in QPOS_ARG_KEYS:
+            if _is_numeric_3vec(v) or _is_numeric_array(v, min_len=2):
+                errors.append(
+                    ValidationErrorItem(
+                        "HARDCODED_JOINT_ARRAY",
+                        kp,
+                        f"严禁在 Playbook 动作参数中写死字面量关节数组，仅允许符号占位符 {sorted(ALLOWED_QPOS_PLACEHOLDERS)}",
+                    )
+                )
+            elif not isinstance(v, str) or v not in ALLOWED_QPOS_PLACEHOLDERS:
+                errors.append(
+                    ValidationErrorItem(
+                        "INVALID_PLACEHOLDER",
+                        kp,
+                        f"关节目标参数 '{v}' 非法，仅允许符号占位符 {sorted(ALLOWED_QPOS_PLACEHOLDERS)}",
+                    )
+                )
         elif k != "approach_rpy" and _is_numeric_3vec(v):
             errors.append(
                 ValidationErrorItem(
                     "HARDCODED_WORLD_COORD",
                     kp,
                     f"检测到疑似硬编码三维坐标数组 {v}（严禁在规则中背具体坐标）",
+                )
+            )
+        elif _is_numeric_array(v, min_len=4):
+            errors.append(
+                ValidationErrorItem(
+                    "HARDCODED_JOINT_ARRAY",
+                    kp,
+                    f"检测到禁止的字面量数值数组（长度 {len(v)}），严禁在动作参数中硬编码关节角或轨迹",
                 )
             )
         elif isinstance(v, dict):
@@ -312,9 +352,30 @@ def validate_patch_payload(patch: dict[str, Any]) -> list[ValidationErrorItem]:
                                 f"补丁位置字段 '{k}' 禁止字面量坐标，仅允许 {sorted(ALLOWED_3D_PLACEHOLDERS)}，实际: {v}",
                             )
                         )
+                elif k in QPOS_ARG_KEYS:
+                    if _is_numeric_3vec(v) or _is_numeric_array(v, min_len=2):
+                        errors.append(
+                            ValidationErrorItem(
+                                "HARDCODED_JOINT_ARRAY",
+                                kp,
+                                f"补丁关节字段 '{k}' 禁止字面量关节数组，仅允许 {sorted(ALLOWED_QPOS_PLACEHOLDERS)}",
+                            )
+                        )
+                    elif not isinstance(v, str) or v not in ALLOWED_QPOS_PLACEHOLDERS:
+                        errors.append(
+                            ValidationErrorItem(
+                                "INVALID_PLACEHOLDER",
+                                kp,
+                                f"补丁关节字段 '{k}' 非法占位符 '{v}'，仅允许 {sorted(ALLOWED_QPOS_PLACEHOLDERS)}",
+                            )
+                        )
                 elif k != "approach_rpy" and k not in ("reference_qpos_mean_14d", "reference_qpos_std_14d") and _is_numeric_3vec(v):
                     errors.append(
                         ValidationErrorItem("HARDCODED_WORLD_COORD", kp, f"补丁中检测到禁止的三维坐标字面量: {v}")
+                    )
+                elif k not in ("reference_qpos_mean_14d", "reference_qpos_std_14d") and _is_numeric_array(v, min_len=4):
+                    errors.append(
+                        ValidationErrorItem("HARDCODED_JOINT_ARRAY", kp, f"补丁中检测到禁止的字面量数值数组（长度 {len(v)}）")
                     )
                 else:
                     _check_scalar_bound(k, v, kp, errors)
