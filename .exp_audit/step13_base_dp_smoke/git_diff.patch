@@ -1,0 +1,1474 @@
+﻿=== Backup files ===
+total 52
+drwxrwx---+ 2 yangxi yangxi  4096 Dec 26 01:30 .
+drwxrwx---+ 3 yangxi yangxi  4096 Dec 26 01:30 ..
+-rw-rw----+ 1 yangxi yangxi  2077 Dec 25 20:40 lr_scheduler.py
+-rw-rw----+ 1 yangxi yangxi  6069 Dec 25 20:40 model.py
+-rw-rw----+ 1 yangxi yangxi 13447 Dec 25 20:40 robotworkspace.py
+-rw-rw----+ 1 yangxi yangxi  7376 Dec 26 01:01 train_base_dp_3cam.sh
+=== Recently modified files under /home/yangxi/bi_tobotwin ===
+/home/yangxi/bi_tobotwin/deploy/run_stage.sh
+/home/yangxi/bi_tobotwin/deploy/env_cn.sh
+/home/yangxi/bi_tobotwin/deploy/02_download_ckpt_and_assets.sh
+/home/yangxi/bi_tobotwin/deploy/01_bootstrap_cloud.sh
+/home/yangxi/bi_tobotwin/deploy/server04/setup_server04.sh
+/home/yangxi/bi_tobotwin/deploy/server04/sync_to_server04.ps1
+/home/yangxi/bi_tobotwin/deploy/server04/train_base_dp_3cam.sh
+/home/yangxi/bi_tobotwin/deploy/server04/env_server04.sh
+/home/yangxi/bi_tobotwin/READY_FOR_EXP.flag
+/home/yangxi/bi_tobotwin/.pytest_cache/README.md
+/home/yangxi/bi_tobotwin/.pytest_cache/CACHEDIR.TAG
+/home/yangxi/bi_tobotwin/.pytest_cache/v/cache/nodeids
+/home/yangxi/bi_tobotwin/.pytest_cache/.gitignore
+/home/yangxi/bi_tobotwin/.env
+/home/yangxi/bi_tobotwin/recovery_mvp/__pycache__/__init__.cpython-310.pyc
+/home/yangxi/bi_tobotwin/recovery_mvp/__pycache__/vram_guard.cpython-310.pyc
+/home/yangxi/bi_tobotwin/recovery_mvp/scripts/__pycache__/audit_anti_cheat.cpython-310.pyc
+/home/yangxi/bi_tobotwin/recovery_mvp/tests/__pycache__/test_anti_cheat_and_guards.cpython-310-pytest-9.2.0.pyc
+=== Recently modified files under RoboTwin/XPolicyLab/policy/DP ===
+/mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/diffusion_policy/workspace/robotworkspace.py
+/mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/diffusion_policy/model/common/lr_scheduler.py
+/mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/model.py
+=== diff: train_base_dp_3cam.sh ===
+--- /mnt/sda/students/yangxi/tmp/orig_backups/step13_smoke/train_base_dp_3cam.sh	2026-12-26 01:01:24.301157341 +0800
++++ /home/yangxi/bi_tobotwin/deploy/server04/train_base_dp_3cam.sh	2026-12-26 01:31:34.000735224 +0800
+@@ -1,14 +1,14 @@
+ #!/usr/bin/env bash
+-# Step 1.3：在服务器 04 上采集 demo_clean (100 条 RGB-D) 并训练官方三路相机 + EMA 冻结 DP 底座
++# Step 1.3：在服务器 04 上采集 demo_clean (默认 100 条 RGB-D) 并训练官方三路相机 + EMA 冻结 DP 底座
+ # 严格遵守：
+-#   1. 启动前强制检查 GPU 0 / 1 空闲显存 >= 16 GB，不足直接拒绝启动；
++#   1. 启动前强制检查 GPU 0 / 1 空闲显存 >= MIN_FREE_VRAM_GB (默认 24.0 GB)，不足直接拒绝启动；
+ #   2. 所有演示数据、zarr 与权重全部写入 /mnt/sda/students/yangxi（严禁写系统盘）；
+ #   3. 开启三路相机 (head_cam + left_cam + right_cam) + 14D agent_pos + EMA + horizon=16 / n_action_steps=8 / n_obs_steps=2；
+-#   4. 禁用 wandb 在线阻塞，batch_size=32 控制显存稳在 <= 15 GB。
++#   4. 使用 XPolicyLab 官方 HDF5/图像解码接口打包 Zarr，禁用 wandb 在线阻塞，打印并验证峰值显存与 EMA checkpoint。
+ #
+ # 用法（建议在 tmux 中运行）：
+-#   bash deploy/server04/train_base_dp_3cam.sh handover_block collect
+-#   bash deploy/server04/train_base_dp_3cam.sh handover_block train
++#   CUDA_VISIBLE_DEVICES=0 bash deploy/server04/train_base_dp_3cam.sh handover_block collect
++#   CUDA_VISIBLE_DEVICES=0 bash deploy/server04/train_base_dp_3cam.sh handover_block train
+ set -euo pipefail
+ 
+ TASK_NAME="${1:-handover_block}"
+@@ -17,20 +17,53 @@
+ EPOCHS="${EPOCHS:-800}"
+ BATCH_SIZE="${BATCH_SIZE:-32}"
+ SEED="${SEED:-42}"
++MIN_FREE_VRAM_GB="${MIN_FREE_VRAM_GB:-24.0}"
++CHECKPOINT_EVERY="${CHECKPOINT_EVERY:-200}"
++CFG_NAME="${CFG_NAME:-demo_clean_mvp_${NUM_DEMOS}}"
+ 
+ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ # shellcheck disable=SC1091
+ source "${SCRIPT_DIR}/env_server04.sh"
+ activate_server04_env
+ 
+-# 硬显存门控：采集/训练均需检查 GPU 0/1 空闲显存 >= 16 GB
+-pick_safe_gpu 16.0
++# 硬显存门控：仅允许 GPU 0 / 1，空闲显存必须 >= MIN_FREE_VRAM_GB（默认 24.0 GB）
++check_or_pick_gpu() {
++  local min_gb="$1"
++  if [[ -n "${CUDA_VISIBLE_DEVICES:-}" ]]; then
++    if [[ "${CUDA_VISIBLE_DEVICES}" != "0" && "${CUDA_VISIBLE_DEVICES}" != "1" ]]; then
++      echo "[GPU_GUARD_BLOCKED] 服务器 04 仅允许使用 GPU 0 或 1，当前 CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES}" >&2
++      return 1
++    fi
++    local req_mb free_mb used_mb total_mb name
++    req_mb=$(awk -v g="${min_gb}" 'BEGIN { printf "%d", g * 1024 }')
++    IFS=',' read -r name used_mb free_mb total_mb < <(
++      nvidia-smi -i "${CUDA_VISIBLE_DEVICES}" --query-gpu=name,memory.used,memory.free,memory.total --format=csv,noheader,nounits
++    )
++    name="$(echo "${name}" | xargs)"
++    used_mb="$(echo "${used_mb}" | xargs)"
++    free_mb="$(echo "${free_mb}" | xargs)"
++    total_mb="$(echo "${total_mb}" | xargs)"
++    echo "[gpu_guard] 检验指定卡 GPU ${CUDA_VISIBLE_DEVICES} (${name}): used=${used_mb} MiB, free=${free_mb} MiB, total=${total_mb} MiB (要求 >= ${min_gb} GB / ${req_mb} MiB)"
++    if (( free_mb < req_mb )); then
++      echo "[GPU_GUARD_BLOCKED] 指定卡 GPU ${CUDA_VISIBLE_DEVICES} 空闲显存 ${free_mb} MiB < ${req_mb} MiB，拒绝启动！" >&2
++      return 1
++    fi
++    export CUDA_VISIBLE_DEVICES
++    echo "[gpu_guard] 已通过指定卡门控: CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES}"
++  else
++    pick_safe_gpu "${min_gb}"
++  fi
++}
++
++check_or_pick_gpu "${MIN_FREE_VRAM_GB}"
++
++ZARR_PATH="${ZARR_PATH:-${DATASET_DIR}/zarr/${TASK_NAME}_${CFG_NAME}_3cam.zarr}"
++OUT_DIR="${OUT_DIR:-${CKPT_DIR}/dp_3cam_${TASK_NAME}_seed${SEED}}"
+ 
+ collect_demos() {
+-  echo "=== [Step 1.3a] 采集 ${TASK_NAME} ${NUM_DEMOS} 条 demo_clean (三路相机 + Depth) ==="
++  echo "=== [Step 1.3a] 采集 ${TASK_NAME} ${NUM_DEMOS} 条 ${CFG_NAME} (三路相机 RGB + Depth + 14D qpos) ==="
+   cd "${ROBOTWIN_ROOT}"
+-  local cfg_name="demo_clean_mvp_${NUM_DEMOS}"
+-  local cfg_path="${ROBOTWIN_ROOT}/env_cfg/task_config/${cfg_name}.yml"
++  local cfg_path="${ROBOTWIN_ROOT}/env_cfg/task_config/${CFG_NAME}.yml"
+   cp "${ROBOTWIN_ROOT}/env_cfg/task_config/demo_clean.yml" "${cfg_path}"
+   python - "${cfg_path}" "${NUM_DEMOS}" "${DATASET_DIR}/robotwin_raw" <<'PY'
+ import sys, yaml
+@@ -49,76 +82,73 @@
+     yaml.safe_dump(cfg, f, sort_keys=False)
+ PY
+ 
+-  PYTHONWARNINGS=ignore::UserWarning python scripts/collect_data.py "${TASK_NAME}" "${cfg_name}"
+-  echo "[OK] 演示采集完成: ${DATASET_DIR}/robotwin_raw/${cfg_name}/${TASK_NAME}"
++  PYTHONWARNINGS=ignore::UserWarning python scripts/collect_data.py "${TASK_NAME}" "${CFG_NAME}"
++  rm -rf "${DATASET_DIR}/robotwin_raw/${CFG_NAME}/${TASK_NAME}"/*/.cache
++  echo "[OK] 演示采集完成: ${DATASET_DIR}/robotwin_raw/${CFG_NAME}/${TASK_NAME}"
+ }
+ 
+ train_dp() {
+-  echo "=== [Step 1.3b] 处理 Zarr 并训练三路相机 + EMA DP (${TASK_NAME}, epochs=${EPOCHS}, bs=${BATCH_SIZE}) ==="
++  echo "=== [Step 1.3b] 处理 Zarr 并训练三路相机 + EMA DP (${TASK_NAME}, cfg=${CFG_NAME}, epochs=${EPOCHS}, bs=${BATCH_SIZE}, ckpt_every=${CHECKPOINT_EVERY}) ==="
+   local dp_root="${ROBOTWIN_ROOT}/XPolicyLab/policy/DP"
+-  local cfg_name="demo_clean_mvp_${NUM_DEMOS}"
+-  local raw_dir="${DATASET_DIR}/robotwin_raw/${cfg_name}/${TASK_NAME}/aloha_agilex"
+-  local zarr_path="${DATASET_DIR}/zarr/${TASK_NAME}_${cfg_name}_3cam.zarr"
+-  local out_dir="${CKPT_DIR}/dp_3cam_${TASK_NAME}_seed${SEED}"
+-  mkdir -p "${DATASET_DIR}/zarr" "${out_dir}"
+-
+-  if [[ ! -d "${zarr_path}" ]]; then
+-    echo "[zarr] 从 ${raw_dir} 打包三路相机 Zarr -> ${zarr_path}..."
+-    python - "${raw_dir}" "${zarr_path}" "${NUM_DEMOS}" <<'PY'
++  local raw_dir="${DATASET_DIR}/robotwin_raw/${CFG_NAME}/${TASK_NAME}/aloha_agilex"
++  mkdir -p "$(dirname "${ZARR_PATH}")" "${OUT_DIR}"
++
++  if [[ ! -d "${ZARR_PATH}" ]]; then
++    echo "[zarr] 从 ${raw_dir} 打包三路相机 Zarr -> ${ZARR_PATH}..."
++    python - "${raw_dir}" "${ZARR_PATH}" "${NUM_DEMOS}" "${ROBOTWIN_ROOT}" <<'PY'
+ import glob, os, shutil, sys
+-import cv2, h5py, numpy as np, zarr
++import cv2, numpy as np, zarr
++
++raw_dir, zarr_path, max_eps, robotwin_root = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
++sys.path.insert(0, robotwin_root)
++from XPolicyLab.utils.load_file import load_hdf5
++from XPolicyLab.utils.process_data import (
++    decode_image_bit,
++    get_robot_action_dim_info,
++    pack_robot_state,
++)
+ 
+-raw_dir, zarr_path, max_eps = sys.argv[1], sys.argv[2], int(sys.argv[3])
+ files = sorted(glob.glob(os.path.join(raw_dir, "data", "episode_*.hdf5")))[:max_eps]
+ assert files, f"未在 {raw_dir}/data 找到 episode_*.hdf5"
++assert len(files) >= max_eps, f"要求 {max_eps} 条 hdf5，仅找到 {len(files)} 条"
+ 
+-def decode_img(raw):
+-    if isinstance(raw, (bytes, bytearray, np.bytes_)):
+-        arr = np.frombuffer(raw, dtype=np.uint8)
+-        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+-    else:
+-        arr = np.asarray(raw)
+-        if arr.ndim == 1:
+-            bgr = cv2.imdecode(arr.astype(np.uint8), cv2.IMREAD_COLOR)
+-            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+-        else:
+-            rgb = arr
+-    return cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
+-
++robot_action_dim_info = get_robot_action_dim_info("aloha_agilex")
+ heads, lefts, rights, states, actions, ends = [], [], [], [], [], []
+ total = 0
++
+ for idx, fp in enumerate(files):
+-    with h5py.File(fp, "r") as f:
+-        # 兼容 RoboTwin 2.0 / XPolicyLab hdf5 键结构
+-        if "joint_action" in f and "vector" in f["joint_action"]:
+-            q = np.asarray(f["joint_action"]["vector"], dtype=np.float32)
+-            st, act = q, q
+-        elif "state" in f and "action" in f:
+-            st = np.asarray(f["state"], dtype=np.float32)
+-            act = np.asarray(f["action"], dtype=np.float32)
+-        else:
+-            raise KeyError(f"无法识别 hdf5 关节键: {list(f.keys())}")
+-
+-        if "observation" in f:
+-            h_ds = f["observation"]["head_camera"]["rgb"]
+-            l_ds = f["observation"]["left_camera"]["rgb"]
+-            r_ds = f["observation"]["right_camera"]["rgb"]
+-        else:
+-            h_ds = f["vision"]["cam_head"]["colors"]
+-            l_ds = f["vision"]["cam_left_wrist"]["colors"]
+-            r_ds = f["vision"]["cam_right_wrist"]["colors"]
+-
+-        n = len(st)
+-        for j in range(n):
+-            heads.append(decode_img(h_ds[j]))
+-            lefts.append(decode_img(l_ds[j]))
+-            rights.append(decode_img(r_ds[j]))
+-            states.append(st[j])
+-            actions.append(act[j])
+-        total += n
+-        ends.append(total)
+-    print(f"[zarr] processed {idx + 1}/{len(files)} episodes (frames={total})", flush=True)
++    data = load_hdf5(fp)
++    st = pack_robot_state(
++        data, "joint", robot_action_dim_info, source_type="dataset", state_type="state"
++    ).astype(np.float32)
++    act = pack_robot_state(
++        data, "joint", robot_action_dim_info, source_type="dataset", state_type="action"
++    ).astype(np.float32)
++    assert st.shape == act.shape and st.ndim == 2 and st.shape[1] == 14, (
++        f"Unexpected state/action shape in {fp}: state={st.shape}, action={act.shape}"
++    )
++
++    h_bits = data["vision"]["cam_head"]["colors"]
++    l_bits = data["vision"]["cam_left_wrist"]["colors"]
++    r_bits = data["vision"]["cam_right_wrist"]["colors"]
++    n = st.shape[0]
++    assert len(h_bits) == n and len(l_bits) == n and len(r_bits) == n, (
++        f"Frame mismatch in {fp}: state={n}, head={len(h_bits)}, left={len(l_bits)}, right={len(r_bits)}"
++    )
++
++    for j in range(n):
++        for bit_buf, bucket in ((h_bits[j], heads), (l_bits[j], lefts), (r_bits[j], rights)):
++            img = decode_image_bit(bit_buf)
++            assert img.ndim == 3 and img.shape[-1] == 3, f"Expected HxWx3 RGB, got {img.shape}"
++            img = cv2.resize(img, (320, 240), interpolation=cv2.INTER_AREA)
++            assert img.shape == (240, 320, 3)
++            bucket.append(img)
++        states.append(st[j])
++        actions.append(act[j])
++
++    total += n
++    ends.append(total)
++    print(f"[zarr] processed {idx + 1}/{len(files)} episodes ({os.path.basename(fp)}, frames={n}, total={total})", flush=True)
+ 
+ if os.path.exists(zarr_path):
+     shutil.rmtree(zarr_path)
+@@ -136,7 +166,20 @@
+ g_data.create_dataset("state", data=st_arr, chunks=(100, st_arr.shape[1]), dtype="float32", overwrite=True, compressor=comp)
+ g_data.create_dataset("action", data=act_arr, chunks=(100, act_arr.shape[1]), dtype="float32", overwrite=True, compressor=comp)
+ g_meta.create_dataset("episode_ends", data=np.asarray(ends, dtype=np.int64), dtype="int64", overwrite=True, compressor=comp)
+-print(f"[zarr] 完成: {zarr_path}, frames={total}, dim={act_arr.shape[1]}")
++
++# 落盘后只读校验
++vroot = zarr.open(zarr_path, mode="r")
++print(f"[zarr][verify] path={zarr_path}")
++for k in sorted(vroot["data"].keys()):
++    ds = vroot["data"][k]
++    print(f"  data/{k}: shape={ds.shape}, dtype={ds.dtype}")
++print(f"  meta/episode_ends: {vroot['meta']['episode_ends'][:].tolist()}")
++for cam in ("head_camera", "left_camera", "right_camera"):
++    assert cam in vroot["data"], f"Missing camera {cam}"
++    assert vroot["data"][cam].shape == (total, 3, 240, 320), f"Bad shape for {cam}: {vroot['data'][cam].shape}"
++assert vroot["data"]["state"].shape == (total, 14) and np.isfinite(vroot["data"]["state"][:]).all()
++assert vroot["data"]["action"].shape == (total, 14) and np.isfinite(vroot["data"]["action"][:]).all()
++print(f"[zarr][OK] verified frames={total}, dim={act_arr.shape[1]}, episodes={len(ends)}", flush=True)
+ PY
+   fi
+ 
+@@ -154,16 +197,56 @@
+     "+task.shape_meta.obs.right_cam.type=rgb" \
+     "+task.shape_meta.obs.agent_pos.shape=[14]" \
+     "+task.shape_meta.obs.agent_pos.type=low_dim" \
+-    task.dataset.zarr_path="${zarr_path}" \
++    task.dataset.zarr_path="${ZARR_PATH}" \
+     dataloader.batch_size="${BATCH_SIZE}" \
+     val_dataloader.batch_size="${BATCH_SIZE}" \
+     training.use_ema=True \
+     training.num_epochs="${EPOCHS}" \
+-    training.checkpoint_every=200 \
++    training.checkpoint_every="${CHECKPOINT_EVERY}" \
+     training.seed="${SEED}" \
+     training.device="cuda:0" \
+     logging.mode=disabled \
+-    hydra.run.dir="${out_dir}"
++    hydra.run.dir="${OUT_DIR}"
++
++  # 验证 EMA checkpoint 确实落盘且可读，并在 OUT_DIR 建立软链
++  local zarr_stem ckpt_dir expected_ckpt
++  zarr_stem="$(basename "${ZARR_PATH}" .zarr)"
++  ckpt_dir="${dp_root}/checkpoints/${zarr_stem}-${SEED}"
++  expected_ckpt="${ckpt_dir}/${EPOCHS}.ckpt"
++  python - "${ckpt_dir}" "${expected_ckpt}" "${OUT_DIR}" <<'PY'
++import glob, os, sys, dill, torch
++
++ckpt_dir, expected_ckpt, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
++ckpt_path = expected_ckpt if os.path.isfile(expected_ckpt) else None
++if ckpt_path is None:
++    cands = sorted(glob.glob(os.path.join(ckpt_dir, "*.ckpt")))
++    assert cands, f"未在 {ckpt_dir} 找到任何 .ckpt 文件"
++    ckpt_path = cands[-1]
++
++with open(ckpt_path, "rb") as f:
++    payload = torch.load(f, map_location="cpu", pickle_module=dill)
++
++cfg = payload["cfg"]
++sd_keys = sorted(payload["state_dicts"].keys())
++assert "ema_model" in payload["state_dicts"], f"Checkpoint 缺少 ema_model! keys={sd_keys}"
++assert bool(cfg.training.use_ema) is True, "cfg.training.use_ema != True"
++obs_keys = sorted(cfg.task.shape_meta.obs.keys())
++assert obs_keys == ["agent_pos", "head_cam", "left_cam", "right_cam"], f"Unexpected obs_keys={obs_keys}"
++assert int(cfg.horizon) == 16 and int(cfg.n_obs_steps) == 2 and int(cfg.n_action_steps) == 8
++
++size_mb = os.path.getsize(ckpt_path) / (1024 ** 2)
++link_path = os.path.join(out_dir, "latest_ema.ckpt")
++if os.path.lexists(link_path):
++    os.unlink(link_path)
++os.symlink(ckpt_path, link_path)
++print(
++    f"[DP][ckpt_verify][OK] path={ckpt_path} ({size_mb:.1f} MB), "
++    f"state_dicts={sd_keys}, obs_keys={obs_keys}, "
++    f"horizon={cfg.horizon}, n_obs_steps={cfg.n_obs_steps}, n_action_steps={cfg.n_action_steps}, "
++    f"symlink={link_path}",
++    flush=True,
++)
++PY
+ }
+ 
+ case "${MODE}" in
+=== diff: lr_scheduler.py ===
+--- /mnt/sda/students/yangxi/tmp/orig_backups/step13_smoke/lr_scheduler.py	2026-12-25 20:40:26.000000000 +0800
++++ /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/diffusion_policy/model/common/lr_scheduler.py	2026-12-26 01:30:44.950486451 +0800
+@@ -1,55 +1,54 @@
+-from diffusers.optimization import (
+-    Union,
+-    SchedulerType,
+-    Optional,
+-    Optimizer,
+-    TYPE_TO_SCHEDULER_FUNCTION,
+-)
+-
+-
+-def get_scheduler(
+-    name: Union[str, SchedulerType],
+-    optimizer: Optimizer,
+-    num_warmup_steps: Optional[int] = None,
+-    num_training_steps: Optional[int] = None,
+-    **kwargs,
+-):
+-    """
+-    Added kwargs vs diffuser's original implementation
+-
+-    Unified API to get any scheduler from its name.
+-
+-    Args:
+-        name (`str` or `SchedulerType`):
+-            The name of the scheduler to use.
+-        optimizer (`torch.optim.Optimizer`):
+-            The optimizer that will be used during training.
+-        num_warmup_steps (`int`, *optional*):
+-            The number of warmup steps to do. This is not required by all schedulers (hence the argument being
+-            optional), the function will raise an error if it's unset and the scheduler type requires it.
+-        num_training_steps (`int``, *optional*):
+-            The number of training steps to do. This is not required by all schedulers (hence the argument being
+-            optional), the function will raise an error if it's unset and the scheduler type requires it.
+-    """
+-    name = SchedulerType(name)
+-    schedule_func = TYPE_TO_SCHEDULER_FUNCTION[name]
+-    if name == SchedulerType.CONSTANT:
+-        return schedule_func(optimizer, **kwargs)
+-
+-    # All other schedulers require `num_warmup_steps`
+-    if num_warmup_steps is None:
+-        raise ValueError(f"{name} requires `num_warmup_steps`, please provide that argument.")
+-
+-    if name == SchedulerType.CONSTANT_WITH_WARMUP:
+-        return schedule_func(optimizer, num_warmup_steps=num_warmup_steps, **kwargs)
+-
+-    # All other schedulers require `num_training_steps`
+-    if num_training_steps is None:
+-        raise ValueError(f"{name} requires `num_training_steps`, please provide that argument.")
+-
+-    return schedule_func(
+-        optimizer,
+-        num_warmup_steps=num_warmup_steps,
+-        num_training_steps=num_training_steps,
+-        **kwargs,
+-    )
++from typing import Optional, Union
++from torch.optim import Optimizer
++from diffusers.optimization import (
++    SchedulerType,
++    TYPE_TO_SCHEDULER_FUNCTION,
++)
++
++
++def get_scheduler(
++    name: Union[str, SchedulerType],
++    optimizer: Optimizer,
++    num_warmup_steps: Optional[int] = None,
++    num_training_steps: Optional[int] = None,
++    **kwargs,
++):
++    """
++    Added kwargs vs diffuser's original implementation
++
++    Unified API to get any scheduler from its name.
++
++    Args:
++        name (`str` or `SchedulerType`):
++            The name of the scheduler to use.
++        optimizer (`torch.optim.Optimizer`):
++            The optimizer that will be used during training.
++        num_warmup_steps (`int`, *optional*):
++            The number of warmup steps to do. This is not required by all schedulers (hence the argument being
++            optional), the function will raise an error if it's unset and the scheduler type requires it.
++        num_training_steps (`int``, *optional*):
++            The number of training steps to do. This is not required by all schedulers (hence the argument being
++            optional), the function will raise an error if it's unset and the scheduler type requires it.
++    """
++    name = SchedulerType(name)
++    schedule_func = TYPE_TO_SCHEDULER_FUNCTION[name]
++    if name == SchedulerType.CONSTANT:
++        return schedule_func(optimizer, **kwargs)
++
++    # All other schedulers require `num_warmup_steps`
++    if num_warmup_steps is None:
++        raise ValueError(f"{name} requires `num_warmup_steps`, please provide that argument.")
++
++    if name == SchedulerType.CONSTANT_WITH_WARMUP:
++        return schedule_func(optimizer, num_warmup_steps=num_warmup_steps, **kwargs)
++
++    # All other schedulers require `num_training_steps`
++    if num_training_steps is None:
++        raise ValueError(f"{name} requires `num_training_steps`, please provide that argument.")
++
++    return schedule_func(
++        optimizer,
++        num_warmup_steps=num_warmup_steps,
++        num_training_steps=num_training_steps,
++        **kwargs,
++    )
+=== diff: robotworkspace.py ===
+--- /mnt/sda/students/yangxi/tmp/orig_backups/step13_smoke/robotworkspace.py	2026-12-25 20:40:26.000000000 +0800
++++ /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/diffusion_policy/workspace/robotworkspace.py	2026-12-26 01:30:44.950783552 +0800
+@@ -1,350 +1,385 @@
+-if __name__ == "__main__":
+-    import sys
+-    import os
+-    import pathlib
+-
+-    ROOT_DIR = str(pathlib.Path(__file__).parent.parent.parent)
+-    sys.path.append(ROOT_DIR)
+-    os.chdir(ROOT_DIR)
+-
+-import os
+-import hydra
+-import torch
+-from omegaconf import OmegaConf
+-import pathlib
+-from torch.utils.data import DataLoader
+-import copy
+-
+-import tqdm, random
+-import numpy as np
+-from diffusion_policy.workspace.base_workspace import BaseWorkspace
+-from diffusion_policy.policy.diffusion_unet_image_policy import DiffusionUnetImagePolicy
+-from diffusion_policy.dataset.base_dataset import BaseImageDataset
+-from diffusion_policy.common.checkpoint_util import TopKCheckpointManager
+-from diffusion_policy.common.json_logger import JsonLogger
+-from diffusion_policy.common.pytorch_util import dict_apply, optimizer_to
+-from diffusion_policy.model.diffusion.ema_model import EMAModel
+-from diffusion_policy.model.common.lr_scheduler import get_scheduler
+-
+-OmegaConf.register_new_resolver("eval", eval, replace=True)
+-
+-
+-class RobotWorkspace(BaseWorkspace):
+-    include_keys = ["global_step", "epoch"]
+-
+-    def __init__(self, cfg: OmegaConf, output_dir=None):
+-        super().__init__(cfg, output_dir=output_dir)
+-
+-        # set seed
+-        seed = cfg.training.seed
+-        torch.manual_seed(seed)
+-        np.random.seed(seed)
+-        random.seed(seed)
+-
+-        # configure model
+-        self.model: DiffusionUnetImagePolicy = hydra.utils.instantiate(cfg.policy)
+-
+-        self.ema_model: DiffusionUnetImagePolicy = None
+-        if cfg.training.use_ema:
+-            self.ema_model = copy.deepcopy(self.model)
+-
+-        # configure training state
+-        self.optimizer = hydra.utils.instantiate(cfg.optimizer, params=self.model.parameters())
+-
+-        # configure training state
+-        self.global_step = 0
+-        self.epoch = 0
+-
+-    def run(self):
+-        cfg = copy.deepcopy(self.cfg)
+-        seed = cfg.training.seed
+-
+-        # resume training
+-        if cfg.training.resume:
+-            lastest_ckpt_path = self.get_checkpoint_path()
+-            if lastest_ckpt_path.is_file():
+-                print(f"Resuming from checkpoint {lastest_ckpt_path}")
+-                self.load_checkpoint(path=lastest_ckpt_path)
+-
+-        # configure dataset
+-        dataset: BaseImageDataset
+-        dataset = hydra.utils.instantiate(cfg.task.dataset)
+-        assert isinstance(dataset, BaseImageDataset)
+-        train_dataloader = create_dataloader(dataset, **cfg.dataloader)
+-        normalizer = dataset.get_normalizer()
+-
+-        # configure validation dataset
+-        val_dataset = dataset.get_validation_dataset()
+-        val_dataloader = create_dataloader(val_dataset, **cfg.val_dataloader)
+-
+-        self.model.set_normalizer(normalizer)
+-        if cfg.training.use_ema:
+-            self.ema_model.set_normalizer(normalizer)
+-
+-        # configure lr scheduler
+-        lr_scheduler = get_scheduler(
+-            cfg.training.lr_scheduler,
+-            optimizer=self.optimizer,
+-            num_warmup_steps=cfg.training.lr_warmup_steps,
+-            num_training_steps=(len(train_dataloader) * cfg.training.num_epochs) //
+-            cfg.training.gradient_accumulate_every,
+-            # pytorch assumes stepping LRScheduler every epoch
+-            # however huggingface diffusers steps it every batch
+-            last_epoch=self.global_step - 1,
+-        )
+-
+-        # configure ema
+-        ema: EMAModel = None
+-        if cfg.training.use_ema:
+-            ema = hydra.utils.instantiate(cfg.ema, model=self.ema_model)
+-
+-        # configure env
+-        # env_runner: BaseImageRunner
+-        # env_runner = hydra.utils.instantiate(
+-        #     cfg.task.env_runner,
+-        #     output_dir=self.output_dir)
+-        # assert isinstance(env_runner, BaseImageRunner)
+-        env_runner = None
+-
+-        # configure logging
+-        # wandb_run = wandb.init(
+-        #     dir=str(self.output_dir),
+-        #     config=OmegaConf.to_container(cfg, resolve=True),
+-        #     **cfg.logging
+-        # )
+-        # wandb.config.update(
+-        #     {
+-        #         "output_dir": self.output_dir,
+-        #     }
+-        # )
+-
+-        # configure checkpoint
+-        topk_manager = TopKCheckpointManager(save_dir=os.path.join(self.output_dir, "checkpoints"),
+-                                             **cfg.checkpoint.topk)
+-
+-        # device transfer
+-        device = torch.device(cfg.training.device)
+-        self.model.to(device)
+-        if self.ema_model is not None:
+-            self.ema_model.to(device)
+-        optimizer_to(self.optimizer, device)
+-
+-        # save batch for sampling
+-        train_sampling_batch = None
+-
+-        if cfg.training.debug:
+-            cfg.training.num_epochs = 2
+-            cfg.training.max_train_steps = 3
+-            cfg.training.max_val_steps = 3
+-            cfg.training.rollout_every = 1
+-            cfg.training.checkpoint_every = 1
+-            cfg.training.val_every = 1
+-            cfg.training.sample_every = 1
+-
+-        # training loop
+-        log_path = os.path.join(self.output_dir, "logs.json.txt")
+-
+-        with JsonLogger(log_path) as json_logger:
+-            for local_epoch_idx in range(cfg.training.num_epochs):
+-                step_log = dict()
+-                # ========= train for this epoch ==========
+-                if cfg.training.freeze_encoder:
+-                    self.model.obs_encoder.eval()
+-                    self.model.obs_encoder.requires_grad_(False)
+-
+-                train_losses = list()
+-                with tqdm.tqdm(
+-                        train_dataloader,
+-                        desc=f"Training epoch {self.epoch}",
+-                        leave=False,
+-                        mininterval=cfg.training.tqdm_interval_sec,
+-                ) as tepoch:
+-                    for batch_idx, batch in enumerate(tepoch):
+-                        batch = dataset.postprocess(batch, device)
+-                        if train_sampling_batch is None:
+-                            train_sampling_batch = batch
+-                        # compute loss
+-                        raw_loss = self.model.compute_loss(batch)
+-                        loss = raw_loss / cfg.training.gradient_accumulate_every
+-                        loss.backward()
+-
+-                        # step optimizer
+-                        if (self.global_step % cfg.training.gradient_accumulate_every == 0):
+-                            self.optimizer.step()
+-                            self.optimizer.zero_grad()
+-                            lr_scheduler.step()
+-
+-                        # update ema
+-                        if cfg.training.use_ema:
+-                            ema.step(self.model)
+-
+-                        # logging
+-                        raw_loss_cpu = raw_loss.item()
+-                        tepoch.set_postfix(loss=raw_loss_cpu, refresh=False)
+-                        train_losses.append(raw_loss_cpu)
+-                        step_log = {
+-                            "train_loss": raw_loss_cpu,
+-                            "global_step": self.global_step,
+-                            "epoch": self.epoch,
+-                            "lr": lr_scheduler.get_last_lr()[0],
+-                        }
+-
+-                        is_last_batch = batch_idx == (len(train_dataloader) - 1)
+-                        if not is_last_batch:
+-                            # log of last step is combined with validation and rollout
+-                            json_logger.log(step_log)
+-                            self.global_step += 1
+-
+-                        if (cfg.training.max_train_steps
+-                                is not None) and batch_idx >= (cfg.training.max_train_steps - 1):
+-                            break
+-
+-                # at the end of each epoch
+-                # replace train_loss with epoch average
+-                train_loss = np.mean(train_losses)
+-                step_log["train_loss"] = train_loss
+-
+-                # ========= eval for this epoch ==========
+-                policy = self.model
+-                if cfg.training.use_ema:
+-                    policy = self.ema_model
+-                policy.eval()
+-
+-                # run rollout
+-                # if (self.epoch % cfg.training.rollout_every) == 0:
+-                #     runner_log = env_runner.run(policy)
+-                #     # log all
+-                #     step_log.update(runner_log)
+-
+-                # run validation
+-                if (self.epoch % cfg.training.val_every) == 0:
+-                    with torch.no_grad():
+-                        val_losses = list()
+-                        with tqdm.tqdm(
+-                                val_dataloader,
+-                                desc=f"Validation epoch {self.epoch}",
+-                                leave=False,
+-                                mininterval=cfg.training.tqdm_interval_sec,
+-                        ) as tepoch:
+-                            for batch_idx, batch in enumerate(tepoch):
+-                                batch = dataset.postprocess(batch, device)
+-                                loss = self.model.compute_loss(batch)
+-                                val_losses.append(loss)
+-                                if (cfg.training.max_val_steps
+-                                        is not None) and batch_idx >= (cfg.training.max_val_steps - 1):
+-                                    break
+-                        if len(val_losses) > 0:
+-                            val_loss = torch.mean(torch.tensor(val_losses)).item()
+-                            # log epoch average validation loss
+-                            step_log["val_loss"] = val_loss
+-
+-                # run diffusion sampling on a training batch
+-                if (self.epoch % cfg.training.sample_every) == 0:
+-                    with torch.no_grad():
+-                        # sample trajectory from training set, and evaluate difference
+-                        batch = train_sampling_batch
+-                        obs_dict = batch["obs"]
+-                        gt_action = batch["action"]
+-
+-                        result = policy.predict_action(obs_dict)
+-                        pred_action = result["action_pred"]
+-                        mse = torch.nn.functional.mse_loss(pred_action, gt_action)
+-                        step_log["train_action_mse_error"] = mse.item()
+-                        del batch
+-                        del obs_dict
+-                        del gt_action
+-                        del result
+-                        del pred_action
+-                        del mse
+-
+-                # checkpoint
+-                if ((self.epoch + 1) % cfg.training.checkpoint_every) == 0:
+-                    # checkpointing
+-                    # Anchor to the policy directory so eval can resolve
+-                    # checkpoints/<bench>-<ckpt>-<env_cfg>-<action>-<seed>/ regardless of cwd.
+-                    save_name = pathlib.Path(self.cfg.task.dataset.zarr_path).stem
+-                    policy_dir = pathlib.Path(__file__).resolve().parents[2]
+-                    self.save_checkpoint(str(policy_dir / "checkpoints" / f"{save_name}-{seed}" / f"{self.epoch + 1}.ckpt"))
+-
+-                # ========= eval end for this epoch ==========
+-                policy.train()
+-
+-                # end of epoch
+-                # log of last step is combined with validation and rollout
+-                json_logger.log(step_log)
+-                self.global_step += 1
+-                self.epoch += 1
+-
+-
+-class BatchSampler:
+-
+-    def __init__(
+-        self,
+-        data_size: int,
+-        batch_size: int,
+-        shuffle: bool = False,
+-        seed: int = 0,
+-        drop_last: bool = True,
+-    ):
+-        assert drop_last
+-        self.data_size = data_size
+-        self.batch_size = batch_size
+-        self.num_batch = data_size // batch_size
+-        self.discard = data_size - batch_size * self.num_batch
+-        self.shuffle = shuffle
+-        self.rng = np.random.default_rng(seed) if shuffle else None
+-
+-    def __iter__(self):
+-        if self.shuffle:
+-            perm = self.rng.permutation(self.data_size)
+-        else:
+-            perm = np.arange(self.data_size)
+-        if self.discard > 0:
+-            perm = perm[:-self.discard]
+-        perm = perm.reshape(self.num_batch, self.batch_size)
+-        for i in range(self.num_batch):
+-            yield perm[i]
+-
+-    def __len__(self):
+-        return self.num_batch
+-
+-
+-def create_dataloader(
+-    dataset,
+-    *,
+-    batch_size: int,
+-    shuffle: bool,
+-    num_workers: int,
+-    pin_memory: bool,
+-    persistent_workers: bool,
+-    seed: int = 0,
+-):
+-    batch_sampler = BatchSampler(len(dataset), batch_size, shuffle=shuffle, seed=seed, drop_last=True)
+-
+-    def collate(x):
+-        assert len(x) == 1
+-        return x[0]
+-
+-    dataloader = DataLoader(
+-        dataset,
+-        collate_fn=collate,
+-        sampler=batch_sampler,
+-        num_workers=num_workers,
+-        pin_memory=False,
+-        persistent_workers=persistent_workers,
+-    )
+-    return dataloader
+-
+-
+-@hydra.main(
+-    version_base=None,
+-    config_path=str(pathlib.Path(__file__).parent.parent.joinpath("config")),
+-    config_name=pathlib.Path(__file__).stem,
+-)
+-def main(cfg):
+-    workspace = RobotWorkspace(cfg)
+-    workspace.run()
+-
+-
+-if __name__ == "__main__":
+-    main()
++if __name__ == "__main__":
++    import sys
++    import os
++    import pathlib
++
++    ROOT_DIR = str(pathlib.Path(__file__).parent.parent.parent)
++    sys.path.append(ROOT_DIR)
++    os.chdir(ROOT_DIR)
++
++import os
++import hydra
++import torch
++from omegaconf import OmegaConf
++import pathlib
++from torch.utils.data import DataLoader
++import copy
++
++import tqdm, random
++import numpy as np
++from diffusion_policy.workspace.base_workspace import BaseWorkspace
++from diffusion_policy.policy.diffusion_unet_image_policy import DiffusionUnetImagePolicy
++from diffusion_policy.dataset.base_dataset import BaseImageDataset
++from diffusion_policy.common.checkpoint_util import TopKCheckpointManager
++from diffusion_policy.common.json_logger import JsonLogger
++from diffusion_policy.common.pytorch_util import dict_apply, optimizer_to
++from diffusion_policy.model.diffusion.ema_model import EMAModel
++from diffusion_policy.model.common.lr_scheduler import get_scheduler
++
++OmegaConf.register_new_resolver("eval", eval, replace=True)
++
++
++class RobotWorkspace(BaseWorkspace):
++    include_keys = ["global_step", "epoch"]
++
++    def __init__(self, cfg: OmegaConf, output_dir=None):
++        super().__init__(cfg, output_dir=output_dir)
++
++        # set seed
++        seed = cfg.training.seed
++        torch.manual_seed(seed)
++        np.random.seed(seed)
++        random.seed(seed)
++
++        # configure model
++        self.model: DiffusionUnetImagePolicy = hydra.utils.instantiate(cfg.policy)
++
++        self.ema_model: DiffusionUnetImagePolicy = None
++        if cfg.training.use_ema:
++            self.ema_model = copy.deepcopy(self.model)
++
++        # configure training state
++        self.optimizer = hydra.utils.instantiate(cfg.optimizer, params=self.model.parameters())
++
++        # configure training state
++        self.global_step = 0
++        self.epoch = 0
++
++    def run(self):
++        cfg = copy.deepcopy(self.cfg)
++        seed = cfg.training.seed
++
++        # resume training
++        if cfg.training.resume:
++            lastest_ckpt_path = self.get_checkpoint_path()
++            if lastest_ckpt_path.is_file():
++                print(f"Resuming from checkpoint {lastest_ckpt_path}")
++                self.load_checkpoint(path=lastest_ckpt_path)
++
++        # configure dataset
++        dataset: BaseImageDataset
++        dataset = hydra.utils.instantiate(cfg.task.dataset)
++        assert isinstance(dataset, BaseImageDataset)
++        train_dataloader = create_dataloader(dataset, **cfg.dataloader)
++        normalizer = dataset.get_normalizer()
++
++        # configure validation dataset
++        val_dataset = dataset.get_validation_dataset()
++        val_dataloader = create_dataloader(val_dataset, **cfg.val_dataloader)
++
++        self.model.set_normalizer(normalizer)
++        if cfg.training.use_ema:
++            self.ema_model.set_normalizer(normalizer)
++
++        # configure lr scheduler
++        lr_scheduler = get_scheduler(
++            cfg.training.lr_scheduler,
++            optimizer=self.optimizer,
++            num_warmup_steps=cfg.training.lr_warmup_steps,
++            num_training_steps=(len(train_dataloader) * cfg.training.num_epochs) //
++            cfg.training.gradient_accumulate_every,
++            # pytorch assumes stepping LRScheduler every epoch
++            # however huggingface diffusers steps it every batch
++            last_epoch=self.global_step - 1,
++        )
++
++        # configure ema
++        ema: EMAModel = None
++        if cfg.training.use_ema:
++            ema = hydra.utils.instantiate(cfg.ema, model=self.ema_model)
++
++        # configure env
++        # env_runner: BaseImageRunner
++        # env_runner = hydra.utils.instantiate(
++        #     cfg.task.env_runner,
++        #     output_dir=self.output_dir)
++        # assert isinstance(env_runner, BaseImageRunner)
++        env_runner = None
++
++        # configure logging
++        # wandb_run = wandb.init(
++        #     dir=str(self.output_dir),
++        #     config=OmegaConf.to_container(cfg, resolve=True),
++        #     **cfg.logging
++        # )
++        # wandb.config.update(
++        #     {
++        #         "output_dir": self.output_dir,
++        #     }
++        # )
++
++        # configure checkpoint
++        topk_manager = TopKCheckpointManager(save_dir=os.path.join(self.output_dir, "checkpoints"),
++                                             **cfg.checkpoint.topk)
++
++        # device transfer
++        device = torch.device(cfg.training.device)
++        self.model.to(device)
++        if self.ema_model is not None:
++            self.ema_model.to(device)
++        optimizer_to(self.optimizer, device)
++
++        if device.type == "cuda":
++            torch.cuda.reset_peak_memory_stats(device)
++        obs_enc = self.model.obs_encoder
++        print(
++            f"[DP][init] rgb_keys={obs_enc.rgb_keys}, low_dim_keys={obs_enc.low_dim_keys}, "
++            f"obs_feature_dim={self.model.obs_feature_dim}, action_dim={self.model.action_dim}, "
++            f"horizon={self.model.horizon}, n_obs_steps={self.model.n_obs_steps}, "
++            f"n_action_steps={self.model.n_action_steps}, use_ema={cfg.training.use_ema}, "
++            f"train_batches={len(train_dataloader)}, val_batches={len(val_dataloader)}",
++            flush=True,
++        )
++
++        # save batch for sampling
++        train_sampling_batch = None
++
++        if cfg.training.debug:
++            cfg.training.num_epochs = 2
++            cfg.training.max_train_steps = 3
++            cfg.training.max_val_steps = 3
++            cfg.training.rollout_every = 1
++            cfg.training.checkpoint_every = 1
++            cfg.training.val_every = 1
++            cfg.training.sample_every = 1
++
++        # training loop
++        log_path = os.path.join(self.output_dir, "logs.json.txt")
++
++        with JsonLogger(log_path) as json_logger:
++            for local_epoch_idx in range(cfg.training.num_epochs):
++                step_log = dict()
++                # ========= train for this epoch ==========
++                if cfg.training.freeze_encoder:
++                    self.model.obs_encoder.eval()
++                    self.model.obs_encoder.requires_grad_(False)
++
++                train_losses = list()
++                with tqdm.tqdm(
++                        train_dataloader,
++                        desc=f"Training epoch {self.epoch}",
++                        leave=False,
++                        mininterval=cfg.training.tqdm_interval_sec,
++                ) as tepoch:
++                    for batch_idx, batch in enumerate(tepoch):
++                        batch = dataset.postprocess(batch, device)
++                        if train_sampling_batch is None:
++                            train_sampling_batch = batch
++                        if self.epoch == 0 and batch_idx == 0:
++                            obs_shapes = {k: tuple(v.shape) for k, v in batch["obs"].items()}
++                            print(
++                                f"[DP][first_batch] obs={obs_shapes}, action={tuple(batch['action'].shape)}",
++                                flush=True,
++                            )
++                        # compute loss
++                        raw_loss = self.model.compute_loss(batch)
++                        if not torch.isfinite(raw_loss):
++                            raise RuntimeError(f"Non-finite train loss detected at epoch={self.epoch}, step={self.global_step}: {raw_loss.item()}")
++                        loss = raw_loss / cfg.training.gradient_accumulate_every
++                        loss.backward()
++
++                        # step optimizer
++                        if (self.global_step % cfg.training.gradient_accumulate_every == 0):
++                            self.optimizer.step()
++                            self.optimizer.zero_grad()
++                            lr_scheduler.step()
++
++                        # update ema
++                        if cfg.training.use_ema:
++                            ema.step(self.model)
++
++                        # logging
++                        raw_loss_cpu = raw_loss.item()
++                        tepoch.set_postfix(loss=raw_loss_cpu, refresh=False)
++                        train_losses.append(raw_loss_cpu)
++                        step_log = {
++                            "train_loss": raw_loss_cpu,
++                            "global_step": self.global_step,
++                            "epoch": self.epoch,
++                            "lr": lr_scheduler.get_last_lr()[0],
++                        }
++
++                        is_last_batch = batch_idx == (len(train_dataloader) - 1)
++                        if not is_last_batch:
++                            # log of last step is combined with validation and rollout
++                            json_logger.log(step_log)
++                            self.global_step += 1
++
++                        if (cfg.training.max_train_steps
++                                is not None) and batch_idx >= (cfg.training.max_train_steps - 1):
++                            break
++
++                # at the end of each epoch
++                # replace train_loss with epoch average
++                train_loss = np.mean(train_losses)
++                step_log["train_loss"] = train_loss
++
++                # ========= eval for this epoch ==========
++                policy = self.model
++                if cfg.training.use_ema:
++                    policy = self.ema_model
++                policy.eval()
++
++                # run rollout
++                # if (self.epoch % cfg.training.rollout_every) == 0:
++                #     runner_log = env_runner.run(policy)
++                #     # log all
++                #     step_log.update(runner_log)
++
++                # run validation
++                if (self.epoch % cfg.training.val_every) == 0:
++                    with torch.no_grad():
++                        val_losses = list()
++                        with tqdm.tqdm(
++                                val_dataloader,
++                                desc=f"Validation epoch {self.epoch}",
++                                leave=False,
++                                mininterval=cfg.training.tqdm_interval_sec,
++                        ) as tepoch:
++                            for batch_idx, batch in enumerate(tepoch):
++                                batch = dataset.postprocess(batch, device)
++                                loss = self.model.compute_loss(batch)
++                                val_losses.append(loss)
++                                if (cfg.training.max_val_steps
++                                        is not None) and batch_idx >= (cfg.training.max_val_steps - 1):
++                                    break
++                        if len(val_losses) > 0:
++                            val_loss = torch.mean(torch.tensor(val_losses)).item()
++                            # log epoch average validation loss
++                            step_log["val_loss"] = val_loss
++
++                # run diffusion sampling on a training batch
++                if (self.epoch % cfg.training.sample_every) == 0:
++                    with torch.no_grad():
++                        # sample trajectory from training set, and evaluate difference
++                        batch = train_sampling_batch
++                        obs_dict = batch["obs"]
++                        gt_action = batch["action"]
++
++                        result = policy.predict_action(obs_dict)
++                        pred_action = result["action_pred"]
++                        mse = torch.nn.functional.mse_loss(pred_action, gt_action)
++                        step_log["train_action_mse_error"] = mse.item()
++                        del batch
++                        del obs_dict
++                        del gt_action
++                        del result
++                        del pred_action
++                        del mse
++
++                # checkpoint
++                if ((self.epoch + 1) % cfg.training.checkpoint_every) == 0:
++                    # checkpointing
++                    # Anchor to the policy directory so eval can resolve
++                    # checkpoints/<bench>-<ckpt>-<env_cfg>-<action>-<seed>/ regardless of cwd.
++                    save_name = pathlib.Path(self.cfg.task.dataset.zarr_path).stem
++                    policy_dir = pathlib.Path(__file__).resolve().parents[2]
++                    ckpt_out = str(policy_dir / "checkpoints" / f"{save_name}-{seed}" / f"{self.epoch + 1}.ckpt")
++                    saved_path = self.save_checkpoint(ckpt_out, use_thread=False)
++                    print(f"[DP][ckpt] saved -> {saved_path}", flush=True)
++
++                # ========= eval end for this epoch ==========
++                policy.train()
++
++                peak_alloc_gb = torch.cuda.max_memory_allocated(device) / (1024 ** 3) if device.type == "cuda" else 0.0
++                peak_reserved_gb = torch.cuda.max_memory_reserved(device) / (1024 ** 3) if device.type == "cuda" else 0.0
++                step_log["peak_alloc_gb"] = peak_alloc_gb
++                step_log["peak_reserved_gb"] = peak_reserved_gb
++                print(
++                    f"[DP][epoch {self.epoch + 1}/{cfg.training.num_epochs}] "
++                    f"train_loss={step_log.get('train_loss'):.6f}, "
++                    f"val_loss={step_log.get('val_loss', float('nan')):.6f}, "
++                    f"train_action_mse={step_log.get('train_action_mse_error', float('nan')):.6f}, "
++                    f"peak_alloc_gb={peak_alloc_gb:.3f}, peak_reserved_gb={peak_reserved_gb:.3f}",
++                    flush=True,
++                )
++
++                # end of epoch
++                # log of last step is combined with validation and rollout
++                json_logger.log(step_log)
++                self.global_step += 1
++                self.epoch += 1
++
++
++class BatchSampler:
++
++    def __init__(
++        self,
++        data_size: int,
++        batch_size: int,
++        shuffle: bool = False,
++        seed: int = 0,
++        drop_last: bool = True,
++    ):
++        assert drop_last
++        self.data_size = data_size
++        self.batch_size = batch_size
++        self.num_batch = data_size // batch_size
++        self.discard = data_size - batch_size * self.num_batch
++        self.shuffle = shuffle
++        self.rng = np.random.default_rng(seed) if shuffle else None
++
++    def __iter__(self):
++        if self.shuffle:
++            perm = self.rng.permutation(self.data_size)
++        else:
++            perm = np.arange(self.data_size)
++        if self.discard > 0:
++            perm = perm[:-self.discard]
++        perm = perm.reshape(self.num_batch, self.batch_size)
++        for i in range(self.num_batch):
++            yield perm[i]
++
++    def __len__(self):
++        return self.num_batch
++
++
++def create_dataloader(
++    dataset,
++    *,
++    batch_size: int,
++    shuffle: bool,
++    num_workers: int,
++    pin_memory: bool,
++    persistent_workers: bool,
++    seed: int = 0,
++):
++    batch_sampler = BatchSampler(len(dataset), batch_size, shuffle=shuffle, seed=seed, drop_last=True)
++
++    def collate(x):
++        assert len(x) == 1
++        return x[0]
++
++    dataloader = DataLoader(
++        dataset,
++        collate_fn=collate,
++        sampler=batch_sampler,
++        num_workers=num_workers,
++        pin_memory=False,
++        persistent_workers=persistent_workers,
++    )
++    return dataloader
++
++
++@hydra.main(
++    version_base=None,
++    config_path=str(pathlib.Path(__file__).parent.parent.joinpath("config")),
++    config_name=pathlib.Path(__file__).stem,
++)
++def main(cfg):
++    workspace = RobotWorkspace(cfg)
++    workspace.run()
++
++
++if __name__ == "__main__":
++    main()
+=== diff: model.py ===
+--- /mnt/sda/students/yangxi/tmp/orig_backups/step13_smoke/model.py	2026-12-25 20:40:26.000000000 +0800
++++ /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/model.py	2026-12-26 01:30:44.950915961 +0800
+@@ -1,142 +1,149 @@
+-import torch
+-import yaml
+-import cv2
+-import numpy as np
+-import hydra
+-import dill
+-import sys, os
+-
+-current_file_path = os.path.abspath(__file__)
+-parent_dir = os.path.dirname(current_file_path)
+-sys.path.append(parent_dir)
+-
+-from diffusion_policy.workspace.robotworkspace import RobotWorkspace
+-from diffusion_policy.env_runner.dp_runner import DPRunner
+-from XPolicyLab.model_template import ModelTemplate
+-from XPolicyLab.utils.process_data import pack_robot_state, unpack_robot_state, get_robot_action_dim_info, get_action_dim
+-from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
+-
+-class Model(ModelTemplate):
+-
+-    def __init__(self, model_cfg):
+-        load_config_path = os.path.join(parent_dir, f'diffusion_policy/config/robot_dp.yaml')
+-        with open(load_config_path, "r", encoding="utf-8") as f:
+-            model_training_config = yaml.safe_load(f)
+-        
+-        model_training_config['action_dim'] = get_action_dim(model_cfg['env_cfg_type'], model_cfg['action_type'])
+-        model_training_config['bench_name'] = model_cfg['bench_name']
+-        model_training_config['task'] = model_cfg['task_name']
+-        n_obs_steps = model_training_config['n_obs_steps']
+-        n_action_steps = model_training_config['n_action_steps']
+-        self.action_type = model_cfg['action_type']
+-
+-        self.runner = DPRunner(n_obs_steps=n_obs_steps, n_action_steps=n_action_steps)
+-        self.model = self.get_model(model_cfg=model_cfg)
+-
+-        self.robot_action_dim_info = get_robot_action_dim_info(model_cfg['env_cfg_type'])
+-        self._latest_env_idx_list = None
+-
+-    def get_model(self, model_cfg):
+-        ckpt_dir = resolve_checkpoint_root(
+-            model_cfg,
+-            os.path.join(parent_dir, "checkpoints"),
+-            policy_dir=parent_dir,
+-            must_exist=False,
+-        )
+-        ckpt_file = self._resolve_checkpoint_file(ckpt_dir, model_cfg.get('checkpoint_num', 'latest'))
+-
+-        # load checkpoint and workspace
+-        payload = torch.load(open(ckpt_file, "rb"), pickle_module=dill)
+-        cfg = payload["cfg"]
+-        cls = hydra.utils.get_class(cfg._target_)
+-        workspace = cls(cfg, output_dir=None)
+-        workspace: RobotWorkspace
+-        workspace.load_payload(payload, exclude_keys=None, include_keys=None)
+-
+-        # get policy from workspace
+-        policy = workspace.model
+-        if cfg.training.use_ema:
+-            policy = workspace.ema_model
+-
+-        device = torch.device("cuda:0")
+-        policy.to(device)
+-        policy.eval()
+-        
+-        return policy
+-
+-    def _resolve_checkpoint_file(self, ckpt_dir, checkpoint_num):
+-        ckpt_dir = os.fspath(ckpt_dir)
+-        checkpoint_num = "latest" if checkpoint_num is None else str(checkpoint_num)
+-
+-        if checkpoint_num.lower() not in {"", "latest", "none"}:
+-            ckpt_file = os.path.join(ckpt_dir, f"{checkpoint_num}.ckpt")
+-            if not os.path.isfile(ckpt_file):
+-                raise FileNotFoundError(f"DP checkpoint not found: {ckpt_file}")
+-            return ckpt_file
+-
+-        if not os.path.isdir(ckpt_dir):
+-            raise FileNotFoundError(f"DP checkpoint directory not found: {ckpt_dir}")
+-
+-        candidates = []
+-        for name in os.listdir(ckpt_dir):
+-            if not name.endswith(".ckpt"):
+-                continue
+-            stem = name[:-5]
+-            if stem.isdigit():
+-                candidates.append((int(stem), os.path.join(ckpt_dir, name)))
+-
+-        if not candidates:
+-            raise FileNotFoundError(f"No numeric DP checkpoints found under: {ckpt_dir}")
+-
+-        return max(candidates, key=lambda item: item[0])[1]
+-
+-    def update_obs(self, obs):
+-        self.update_obs_batch([obs])
+-
+-    def update_obs_batch(self, obs_list):
+-        env_idx_list = [obs["env_idx"] for obs in obs_list]
+-        obs_list = [encode_obs(obs, self.action_type, self.robot_action_dim_info) for obs in obs_list]
+-        self.runner.update_obs(obs_list, env_idx_list)
+-        self._latest_env_idx_list = env_idx_list
+-
+-    def get_action(self):
+-        if not self._latest_env_idx_list:
+-            raise RuntimeError("get_action() called before update_obs().")
+-
+-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]])
+-            
+-        return action_list[0]
+-
+-    def get_action_batch(self, env_idx_list=None):
+-        if env_idx_list is None:
+-            env_idx_list = self._latest_env_idx_list
+-        if not env_idx_list:
+-            raise RuntimeError("get_action_batch() called before update_obs_batch().")
+-
+-        actions = self.runner.get_action(self.model, env_idx_list)
+-        action_dict_list = []
+-
+-        for i in range(len(env_idx_list)):
+-            current_env_action_list = unpack_robot_state(actions[i], self.action_type, self.robot_action_dim_info, source_type='obs')
+-            action_dict_list.append(current_env_action_list)
+-            
+-        return action_dict_list
+-
+-    def reset(self):
+-        self.runner.reset_obs()
+-        self._latest_env_idx_list = None
+-
+-def encode_obs(observation, action_type, robot_action_dim_info):
+-    head_img = (np.moveaxis(observation["vision"]["cam_head"]["color"], -1, 0) / 255)
+-    head_img = np.transpose(cv2.resize(np.transpose(head_img, (1, 2, 0)), (320, 240), interpolation=cv2.INTER_AREA), (2, 0, 1))
+-    left_cam = (np.moveaxis(observation["vision"]["cam_left_wrist"]["color"], -1, 0) / 255)
+-    left_cam = np.transpose(cv2.resize(np.transpose(left_cam, (1, 2, 0)), (320, 240), interpolation=cv2.INTER_AREA), (2, 0, 1))
+-    right_cam = (np.moveaxis(observation["vision"]["cam_right_wrist"]["color"], -1, 0) / 255)
+-    right_cam = np.transpose(cv2.resize(np.transpose(right_cam, (1, 2, 0)), (320, 240), interpolation=cv2.INTER_AREA), (2, 0, 1))
+-    obs = dict(
+-        head_cam=head_img,
+-        left_cam=left_cam,
+-        right_cam=right_cam,
+-        agent_pos=pack_robot_state(observation, action_type, robot_action_dim_info, source_type='obs'),
+-    )
++import torch
++import yaml
++import cv2
++import numpy as np
++import hydra
++import dill
++import sys, os
++
++current_file_path = os.path.abspath(__file__)
++parent_dir = os.path.dirname(current_file_path)
++sys.path.append(parent_dir)
++
++from diffusion_policy.workspace.robotworkspace import RobotWorkspace
++from diffusion_policy.env_runner.dp_runner import DPRunner
++from XPolicyLab.model_template import ModelTemplate
++from XPolicyLab.utils.process_data import pack_robot_state, unpack_robot_state, get_robot_action_dim_info, get_action_dim
++from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
++
++class Model(ModelTemplate):
++
++    def __init__(self, model_cfg):
++        load_config_path = os.path.join(parent_dir, f'diffusion_policy/config/robot_dp.yaml')
++        with open(load_config_path, "r", encoding="utf-8") as f:
++            model_training_config = yaml.safe_load(f)
++        
++        model_training_config['action_dim'] = get_action_dim(model_cfg['env_cfg_type'], model_cfg['action_type'])
++        model_training_config['bench_name'] = model_cfg['bench_name']
++        model_training_config['task'] = model_cfg['task_name']
++        self.action_type = model_cfg['action_type']
++        self.ckpt_cfg = None
++        self.model = self.get_model(model_cfg=model_cfg)
++
++        if self.ckpt_cfg is not None:
++            n_obs_steps = int(self.ckpt_cfg.n_obs_steps)
++            n_action_steps = int(self.ckpt_cfg.n_action_steps)
++        else:
++            n_obs_steps = model_training_config['n_obs_steps']
++            n_action_steps = model_training_config['n_action_steps']
++        self.runner = DPRunner(n_obs_steps=n_obs_steps, n_action_steps=n_action_steps)
++
++        self.robot_action_dim_info = get_robot_action_dim_info(model_cfg['env_cfg_type'])
++        self._latest_env_idx_list = None
++
++    def get_model(self, model_cfg):
++        ckpt_dir = resolve_checkpoint_root(
++            model_cfg,
++            os.path.join(parent_dir, "checkpoints"),
++            policy_dir=parent_dir,
++            must_exist=False,
++        )
++        ckpt_file = self._resolve_checkpoint_file(ckpt_dir, model_cfg.get('checkpoint_num', 'latest'))
++
++        # load checkpoint and workspace
++        with open(ckpt_file, "rb") as f:
++            payload = torch.load(f, pickle_module=dill)
++        cfg = payload["cfg"]
++        self.ckpt_cfg = cfg
++        cls = hydra.utils.get_class(cfg._target_)
++        workspace = cls(cfg, output_dir=None)
++        workspace: RobotWorkspace
++        workspace.load_payload(payload, exclude_keys=None, include_keys=None)
++
++        # get policy from workspace
++        policy = workspace.model
++        if cfg.training.use_ema:
++            policy = workspace.ema_model
++
++        device = torch.device("cuda:0")
++        policy.to(device)
++        policy.eval()
++        
++        return policy
++
++    def _resolve_checkpoint_file(self, ckpt_dir, checkpoint_num):
++        ckpt_dir = os.fspath(ckpt_dir)
++        checkpoint_num = "latest" if checkpoint_num is None else str(checkpoint_num)
++
++        if checkpoint_num.lower() not in {"", "latest", "none"}:
++            ckpt_file = os.path.join(ckpt_dir, f"{checkpoint_num}.ckpt")
++            if not os.path.isfile(ckpt_file):
++                raise FileNotFoundError(f"DP checkpoint not found: {ckpt_file}")
++            return ckpt_file
++
++        if not os.path.isdir(ckpt_dir):
++            raise FileNotFoundError(f"DP checkpoint directory not found: {ckpt_dir}")
++
++        candidates = []
++        for name in os.listdir(ckpt_dir):
++            if not name.endswith(".ckpt"):
++                continue
++            stem = name[:-5]
++            if stem.isdigit():
++                candidates.append((int(stem), os.path.join(ckpt_dir, name)))
++
++        if not candidates:
++            raise FileNotFoundError(f"No numeric DP checkpoints found under: {ckpt_dir}")
++
++        return max(candidates, key=lambda item: item[0])[1]
++
++    def update_obs(self, obs):
++        self.update_obs_batch([obs])
++
++    def update_obs_batch(self, obs_list):
++        env_idx_list = [obs["env_idx"] for obs in obs_list]
++        obs_list = [encode_obs(obs, self.action_type, self.robot_action_dim_info) for obs in obs_list]
++        self.runner.update_obs(obs_list, env_idx_list)
++        self._latest_env_idx_list = env_idx_list
++
++    def get_action(self):
++        if not self._latest_env_idx_list:
++            raise RuntimeError("get_action() called before update_obs().")
++
++        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]])
++            
++        return action_list[0]
++
++    def get_action_batch(self, env_idx_list=None):
++        if env_idx_list is None:
++            env_idx_list = self._latest_env_idx_list
++        if not env_idx_list:
++            raise RuntimeError("get_action_batch() called before update_obs_batch().")
++
++        actions = self.runner.get_action(self.model, env_idx_list)
++        action_dict_list = []
++
++        for i in range(len(env_idx_list)):
++            current_env_action_list = unpack_robot_state(actions[i], self.action_type, self.robot_action_dim_info, source_type='obs')
++            action_dict_list.append(current_env_action_list)
++            
++        return action_dict_list
++
++    def reset(self):
++        self.runner.reset_obs()
++        self._latest_env_idx_list = None
++
++def encode_obs(observation, action_type, robot_action_dim_info):
++    head_img = (np.moveaxis(observation["vision"]["cam_head"]["color"], -1, 0) / 255)
++    head_img = np.transpose(cv2.resize(np.transpose(head_img, (1, 2, 0)), (320, 240), interpolation=cv2.INTER_AREA), (2, 0, 1))
++    left_cam = (np.moveaxis(observation["vision"]["cam_left_wrist"]["color"], -1, 0) / 255)
++    left_cam = np.transpose(cv2.resize(np.transpose(left_cam, (1, 2, 0)), (320, 240), interpolation=cv2.INTER_AREA), (2, 0, 1))
++    right_cam = (np.moveaxis(observation["vision"]["cam_right_wrist"]["color"], -1, 0) / 255)
++    right_cam = np.transpose(cv2.resize(np.transpose(right_cam, (1, 2, 0)), (320, 240), interpolation=cv2.INTER_AREA), (2, 0, 1))
++    obs = dict(
++        head_cam=head_img,
++        left_cam=left_cam,
++        right_cam=right_cam,
++        agent_pos=pack_robot_state(observation, action_type, robot_action_dim_info, source_type='obs'),
++    )
+     return obs
+\ No newline at end of file

@@ -1,0 +1,179 @@
+{
+  "recovery_branches": [
+    {
+      "node_id": "S1_grasp_red_block_left",
+      "failure_mode": "missed_grasp_or_displaced_block",
+      "monitor_question_yn": "Is the red block securely held inside the left gripper?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "empty_grasp",
+        "stall",
+        "dp_high_variance"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "release_and_retreat",
+          "args": {
+            "arm": "left"
+          }
+        },
+        {
+          "primitive": "push_to_region",
+          "args": {
+            "arm": "left",
+            "object_xyz": "$obj_3d_xyz",
+            "target_xyz": "$stage_basin_center"
+          }
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "arm": "left",
+            "target_qpos": "$stage_anchor_qpos"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S2_lift_to_handover_pose",
+      "failure_mode": "block_slip_during_lift",
+      "monitor_question_yn": "Is the red block still held off the table by the left gripper?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "slip",
+        "empty_grasp"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "release_and_retreat",
+          "args": {
+            "arm": "left"
+          }
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "arm": "left",
+            "target_qpos": "$stage_anchor_qpos"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S3_handover_to_right_arm",
+      "failure_mode": "bimanual_interference_or_stall",
+      "monitor_question_yn": "Are the left and right grippers clear of collision while aligning on the red block?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "stall",
+        "dp_high_variance"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "yield_to_safe",
+          "args": {
+            "arm": "right",
+            "avoid_xyz": "$other_arm_xyz"
+          }
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "arm": "right",
+            "target_qpos": "$stage_anchor_qpos"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S3_handover_to_right_arm",
+      "failure_mode": "failed_handover_grasp_or_drop",
+      "monitor_question_yn": "Is the red block securely held by the right gripper?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "empty_grasp",
+        "slip"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "release_and_retreat",
+          "args": {
+            "arm": "right"
+          }
+        },
+        {
+          "primitive": "yield_to_safe",
+          "args": {
+            "arm": "left",
+            "avoid_xyz": "$other_arm_xyz"
+          }
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "arm": "right",
+            "target_qpos": "$stage_anchor_qpos"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S4_transport_to_blue_pad",
+      "failure_mode": "block_slip_during_transport",
+      "monitor_question_yn": "Is the red block still securely held by the right gripper during transport?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "slip",
+        "empty_grasp"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "release_and_retreat",
+          "args": {
+            "arm": "right"
+          }
+        },
+        {
+          "primitive": "push_to_region",
+          "args": {
+            "arm": "right",
+            "object_xyz": "$obj_3d_xyz",
+            "target_xyz": "$stage_basin_center"
+          }
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "arm": "right",
+            "target_qpos": "$stage_anchor_qpos"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S5_place_on_blue_pad",
+      "failure_mode": "placement_stall_or_misalignment",
+      "monitor_question_yn": "Is the red block resting stably on the blue pad?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "stall",
+        "dp_high_variance"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "arm": "right",
+            "target_xyz": "$goal_3d_xyz"
+          }
+        },
+        {
+          "primitive": "release_and_retreat",
+          "args": {
+            "arm": "right"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+The image processor of type `Qwen2VLImageProcessor` is now loaded as a fast processor by default, even if the model checkpoint was saved with a slow processor. This is a breaking change and may produce slightly different outputs. To continue using the slow processor, instantiate this class with `use_fast=False`. Note that this behavior will be extended to all models in a future release.
+`torch_dtype` is deprecated! Use `dtype` instead!
+CUDA_VISIBLE_DEVICES= 1
+HF_HOME= /mnt/sda/students/yangxi/.cache/huggingface
+HF_ENDPOINT= https://hf-mirror.com
+torch= 2.5.1+cu124 transformers= 4.57.6 cuda_avail= True
+device_name= NVIDIA RTX 5880 Ada Generation
+Fetching 2 files:   0%|          | 0/2 [00:00<?, ?it/s]Fetching 2 files:  50%|█████     | 1/2 [01:39<01:39, 99.70s/it]Fetching 2 files: 100%|██████████| 2/2 [01:41<00:00, 50.65s/it]Fetching 2 files: 100%|██████████| 2/2 [01:41<00:00, 50.65s/it]
+Loading checkpoint shards:   0%|          | 0/2 [00:00<?, ?it/s]Loading checkpoint shards:  50%|█████     | 1/2 [00:03<00:03,  3.12s/it]Loading checkpoint shards: 100%|██████████| 2/2 [00:05<00:00,  2.98s/it]Loading checkpoint shards: 100%|██████████| 2/2 [00:05<00:00,  3.00s/it]
+The following generation flags are not valid and may be ignored: ['temperature']. Set `TRANSFORMERS_VERBOSITY=info` for more details.
+[LOAD_OK] load_sec=128.69s
+[YN iter=0] ok=True answer=True prob_yes=0.9047 latency_ms=1412.71 err=None
+[YN iter=1] ok=True answer=True prob_yes=0.9047 latency_ms=101.99 err=None
+[YN iter=2] ok=True answer=True prob_yes=0.9047 latency_ms=95.69 err=None
+[YN iter=3] ok=True answer=True prob_yes=0.9047 latency_ms=94.34 err=None
+[YN iter=4] ok=True answer=True prob_yes=0.9047 latency_ms=95.03 err=None
+[YN iter=5] ok=True answer=True prob_yes=0.9047 latency_ms=94.63 err=None
+[G2D] ok=True point_uv=(120.0, 60.0) bbox=None mode=pixel latency_ms=556.62 raw='120,60,180,1' err=None
+[VRAM] torch_max_allocated=3.496 GiB, torch_max_reserved=3.602 GiB
+[YN_SUMMARY] steady_mean_ms=96.34, p95_ms=100.73
+[NVIDIA_SMI_PEAK]
+0, 5153 MiB, 43367 MiB
+1, 4122 MiB, 44398 MiB

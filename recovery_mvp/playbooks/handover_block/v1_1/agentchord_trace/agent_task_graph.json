@@ -1,0 +1,91 @@
+{
+  "task_name": "handover_block",
+  "nodes": [
+    {
+      "node_id": "S1_grasp_red_block_left",
+      "subgoal": "Move the left arm to the red block on the table and close the left gripper to grasp it.",
+      "target_object_description": "tall red rectangular block standing upright on the left side of the white tabletop",
+      "preconditions": [
+        "left gripper is open",
+        "red block is resting on the table",
+        "path from left arm to red block is clear"
+      ],
+      "postconditions": [
+        "left gripper securely holds the red block"
+      ]
+    },
+    {
+      "node_id": "S2_lift_to_handover_pose",
+      "subgoal": "Lift the red block off the table with the left arm and move it to a central handover position accessible to the right arm.",
+      "target_object_description": "tall red rectangular block held by the left gripper",
+      "preconditions": [
+        "left gripper securely holds the red block"
+      ],
+      "postconditions": [
+        "red block is lifted above the table in the central handover zone",
+        "an unobstructed portion of the red block is exposed for the right gripper"
+      ]
+    },
+    {
+      "node_id": "S3_handover_to_right_arm",
+      "subgoal": "Move the right arm to grasp the exposed portion of the red block, then open and retract the left gripper.",
+      "target_object_description": "tall red rectangular block held in the central handover zone by the left gripper",
+      "preconditions": [
+        "red block is held steady in the central handover zone by the left gripper",
+        "right gripper is open"
+      ],
+      "postconditions": [
+        "right gripper securely holds the red block",
+        "left gripper is open and retracted clear of the red block"
+      ]
+    },
+    {
+      "node_id": "S4_transport_to_blue_pad",
+      "subgoal": "Move the right arm holding the red block to a position directly above the blue pad.",
+      "target_object_description": "flat blue square pad on the right side of the white tabletop",
+      "preconditions": [
+        "right gripper securely holds the red block",
+        "left arm is clear of the right arm trajectory",
+        "blue pad surface is unobstructed"
+      ],
+      "postconditions": [
+        "red block is aligned directly above the blue pad"
+      ]
+    },
+    {
+      "node_id": "S5_place_on_blue_pad",
+      "subgoal": "Lower the red block onto the blue pad, open the right gripper to release it, and retract the right arm.",
+      "target_object_description": "flat blue square pad on the right side of the white tabletop",
+      "preconditions": [
+        "red block is aligned directly above the blue pad",
+        "right gripper securely holds the red block"
+      ],
+      "postconditions": [
+        "red block is resting stably on the blue pad",
+        "right gripper is open and retracted clear of the red block"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "S1_grasp_red_block_left",
+      "to": "S2_lift_to_handover_pose",
+      "transition": "left gripper establishes a firm grasp on the red block"
+    },
+    {
+      "from": "S2_lift_to_handover_pose",
+      "to": "S3_handover_to_right_arm",
+      "transition": "red block reaches the central handover pose"
+    },
+    {
+      "from": "S3_handover_to_right_arm",
+      "to": "S4_transport_to_blue_pad",
+      "transition": "right gripper secures the red block and left gripper releases and retracts"
+    },
+    {
+      "from": "S4_transport_to_blue_pad",
+      "to": "S5_place_on_blue_pad",
+      "transition": "red block is positioned directly above the blue pad"
+    }
+  ]
+}

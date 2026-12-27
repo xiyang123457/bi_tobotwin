@@ -1,0 +1,13 @@
+=== GPU_PREFLIGHT ===
+0, 48503, 49140, 0
+1, 48502, 49140, 0
+=== START WAVE 1: seeds 1000..1049 ===
+=== WAVE 1 MID_GPU_SAMPLE ===
+0, 5155, 43365, 49140, 7
+1, 5258, 43261, 49140, 12
+=== END WAVE 1 (fail_flag=0) ===
+SCAN_SUMMARY={"total_scanned": 50, "ok_count": 45, "success_count": 0, "failed_count": 45, "unstable_error_count": 5, "ok_success_rate": 0.0, "unstable_seeds": [1000, 1010, 1027, 1039, 1042]}
+LOCKED_CALIB=/home/yangxi/bi_tobotwin/recovery_mvp/configs/seeds/handover_block_stage0_calib.json count=10 sha256=4460b53f4b08e007c2710c763482530713e004fbd50cda115d9a6481c8cec1af
+LOCKED_TEST=/home/yangxi/bi_tobotwin/recovery_mvp/configs/seeds/handover_block_stage0_test.json count=20 sha256=f277802081e466fc210efab7c671d35dabdc468f9a1da4a3e3353cd8e309e8ba
+=== GPU_APPS_POST ===
+(none)

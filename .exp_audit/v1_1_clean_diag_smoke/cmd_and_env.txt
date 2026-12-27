@@ -1,0 +1,43 @@
+Experiment ID: v1_1_clean_diag_smoke (Stage 1 Smoke Gate before Stage 3 11-seed 4-group eval)
+Remote Host: yangxi@219.230.77.42
+Remote Project Dir: /home/yangxi/bi_tobotwin
+Env:
+  source /home/yangxi/bi_tobotwin/deploy/server04/env_server04.sh && activate_server04_env
+  HF_HUB_OFFLINE=1
+  TRANSFORMERS_OFFLINE=1
+  ROBOTWIN_ROOT=/mnt/sda/students/yangxi/RoboTwin
+DP Checkpoint: /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt (sha256: 520c02c33609401025fc8d1d6ed33e0ff4ceb43536a679d93437ac9b039f8c70)
+Playbook (G4): recovery_mvp/playbooks/handover_block/v1_1/playbook_genK.json (canonical sha256: ba2f20531c41c79416bf683fea157cdbe4fe0a05ca6ca97b9b85a2e13ad229dc)
+Seeds: 1003,1005 (demo_clean, tau_var=0.12, quantization=bnb_nf4, max_steps=800)
+
+Full Untruncated Commands (archived in run_smoke_v1_1.sh & record_clean_v1_1.py):
+  BaseDP (GPU 0):
+    CUDA_VISIBLE_DEVICES=0 python -u /mnt/sda/students/yangxi/tmp/clean_diag_v1_1/record_clean_v1_1.py \
+      --group G1_frozen_dp \
+      --display_title "BaseDP" \
+      --file_tag "BaseDP" \
+      --playbook none \
+      --out_dir /mnt/sda/students/yangxi/outputs/clean_diag_v1_1_smoke/BaseDP \
+      --success_dir /mnt/sda/students/yangxi/outputs/clean_diag_v1_1_smoke/success \
+      --logs_out_jsonl /mnt/sda/students/yangxi/outputs/clean_diag_v1_1_smoke/BaseDP_episodes.jsonl \
+      --dp_ckpt /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt \
+      --robotwin_root /mnt/sda/students/yangxi/RoboTwin \
+      --seeds 1003,1005 \
+      --min_free_vram_gb 10.0
+
+  CalibInpaint (GPU 1):
+    CUDA_VISIBLE_DEVICES=1 python -u /mnt/sda/students/yangxi/tmp/clean_diag_v1_1/record_clean_v1_1.py \
+      --group G4_calibrated_inpainting \
+      --display_title "Calib+Inpaint" \
+      --file_tag "CalibInpaint" \
+      --playbook recovery_mvp/playbooks/handover_block/v1_1/playbook_genK.json \
+      --out_dir /mnt/sda/students/yangxi/outputs/clean_diag_v1_1_smoke/CalibInpaint \
+      --success_dir /mnt/sda/students/yangxi/outputs/clean_diag_v1_1_smoke/success \
+      --logs_out_jsonl /mnt/sda/students/yangxi/outputs/clean_diag_v1_1_smoke/CalibInpaint_episodes.jsonl \
+      --dp_ckpt /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt \
+      --robotwin_root /mnt/sda/students/yangxi/RoboTwin \
+      --seeds 1003,1005 \
+      --min_free_vram_gb 10.0
+
+Remote Raw Log: /mnt/sda/students/yangxi/outputs/logs/clean_diag_v1_1_smoke_20261227_034506.log (archived as raw_log.txt)
+Remote Audit & Pytest Raw Output: archived as remote_audit_pytest.log (with SHA-256 of scripts & modified core modules)

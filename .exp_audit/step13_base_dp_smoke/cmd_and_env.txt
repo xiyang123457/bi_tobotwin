@@ -1,0 +1,18 @@
+﻿=== RC ===
+0
+=== GPU ===
+0, 17, 48503, 49140
+1, 18, 48502, 49140
+=== COMPUTE APPS ===
+=== HOME SIZE ===
+2.2M	/home/yangxi/bi_tobotwin
+=== CHECKPOINT ===
+/mnt/sda/students/yangxi/ckpts/dp_3cam_handover_block_smoke_seed42:
+total 16K
+lrwxrwxrwx  1 yangxi yangxi  115 Dec 26 01:34 latest_ema.ckpt -> /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_smoke_3_3cam-42/2.ckpt
+-rw-rw----+ 1 yangxi yangxi 6.1K Dec 26 01:34 logs.json.txt
+-rw-rw----+ 1 yangxi yangxi  122 Dec 26 01:34 train.log
+
+/mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_smoke_3_3cam-42:
+total 2.2G
+-rw-rw----+ 1 yangxi yangxi 2.2G Dec 26 01:34 2.ckpt

@@ -1,0 +1,23 @@
+Experiment ID: v1_1_clean_diag_final (Stage 3: demo_clean 11-seed x 4-group comparison + 4-column MP4 videos)
+Remote Host: yangxi@219.230.77.42
+Remote Project Dir: /home/yangxi/bi_tobotwin
+Env:
+  source /home/yangxi/bi_tobotwin/deploy/server04/env_server04.sh && activate_server04_env
+  HF_HUB_OFFLINE=1
+  TRANSFORMERS_OFFLINE=1
+  ROBOTWIN_ROOT=/mnt/sda/students/yangxi/RoboTwin
+DP Checkpoint: /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt (sha256: 520c02c33609401025fc8d1d6ed33e0ff4ceb43536a679d93437ac9b039f8c70)
+Playbooks (v1.1 frozen):
+  G2 StaticHardCut: recovery_mvp/playbooks/handover_block/v1_1/agentchord_static.json (canonical sha256: c284e997b644b51993a2d5e07360f0f90af14b933b1896a55d408379bb26db4c)
+  G3 CalibHardCut & G4 CalibInpaint: recovery_mvp/playbooks/handover_block/v1_1/playbook_genK.json (canonical sha256: ba2f20531c41c79416bf683fea157cdbe4fe0a05ca6ca97b9b85a2e13ad229dc)
+Seeds (11 demo_clean): 1003,1005,1002,1006,1007,1008,1010,1013,1014,1015,1018
+Entrypoint (tmux session clean_diag_v1_1_full):
+  bash /mnt/sda/students/yangxi/tmp/clean_diag_v1_1/run_clean_diag_v1_1.sh 20261227_035610
+  (Full worker commands & dual-GPU split GPU 0 = CalibHardCut+CalibInpaint, GPU 1 = BaseDP+StaticHardCut archived in run_clean_diag_v1_1.sh & record_clean_v1_1.py)
+Remote Logs:
+  /mnt/sda/students/yangxi/outputs/logs/clean_diag_v1_1_master_20261227_035610.log
+  /mnt/sda/students/yangxi/outputs/logs/clean_diag_v1_1_BaseDP_20261227_035610.log
+  /mnt/sda/students/yangxi/outputs/logs/clean_diag_v1_1_StaticHardCut_20261227_035610.log
+  /mnt/sda/students/yangxi/outputs/logs/clean_diag_v1_1_CalibHardCut_20261227_035610.log
+  /mnt/sda/students/yangxi/outputs/logs/clean_diag_v1_1_CalibInpaint_20261227_035610.log
+Local Pulled Videos: D:\experiments\bi_tobotwin\outputs_local\clean_diag_v1_1_videos\ (7 side-by-side H.264 MP4s)

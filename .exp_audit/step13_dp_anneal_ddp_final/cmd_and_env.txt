@@ -1,0 +1,15 @@
+﻿=== RC ===
+0
+=== 150.ckpt SHA256 ===
+0c134a4d8af2bc7c5d46905784c1b7520b74a474a5180c9158a29c30c27d074f  /mnt/sda/students/yangxi/ckpts/dp_3cam_handover_block_anneal_ddp_bs128_ep150/150.ckpt
+=== CKPTS ===
+total 6.4G
+-rw-rw----+ 1 yangxi yangxi 2.2G Dec 26 15:30 100.ckpt
+-rw-rw----+ 1 yangxi yangxi 2.2G Dec 26 16:23 150.ckpt
+-rw-rw----+ 1 yangxi yangxi 2.2G Dec 26 14:38 50.ckpt
+-rw-rw----+ 1 yangxi yangxi  90K Dec 26 16:23 metrics.jsonl
+=== GPU ===
+0, 17, 48503, 0
+1, 18, 48502, 0
+=== HOME SIZE ===
+3.0M	/home/yangxi/bi_tobotwin

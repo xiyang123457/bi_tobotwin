@@ -1,0 +1,139 @@
+{
+  "task_name": "handover_block",
+  "source_dir": "/mnt/sda/students/yangxi/datasets/robotwin_raw/demo_clean_mvp_100/handover_block/aloha_agilex",
+  "num_episodes_used": 30,
+  "keyframes": [
+    {
+      "source": "demo_keyframe_stats",
+      "keyframe_idx": 0,
+      "normalized_progress": 0.1998,
+      "workspace_center_offset_range_m": 0.1552,
+      "reference_qpos_mean_14d": [
+        -0.11034,
+        2.3807,
+        1.50298,
+        0.85394,
+        1.06615,
+        0.02699,
+        0.64322,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "reference_qpos_std_14d": [
+        0.12958,
+        0.24594,
+        0.47591,
+        0.22719,
+        0.34383,
+        0.01321,
+        0.1319,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "basin_center_xyz": [
+        -0.23541,
+        0.0635,
+        0.91096
+      ],
+      "saved_rgb_path": "/home/yangxi/bi_tobotwin/recovery_mvp/playbooks/handover_block/v1_1/demo_keyframes/handover_block_keyframe_0.png"
+    },
+    {
+      "source": "demo_keyframe_stats",
+      "keyframe_idx": 1,
+      "normalized_progress": 0.5001,
+      "workspace_center_offset_range_m": 0.08,
+      "reference_qpos_mean_14d": [
+        -0.45983,
+        1.7895,
+        1.27752,
+        0.50107,
+        0.70515,
+        0.01874,
+        0.0,
+        0.7458,
+        1.77058,
+        0.63014,
+        1.12669,
+        0.39733,
+        0.01601,
+        1.0
+      ],
+      "reference_qpos_std_14d": [
+        0.09106,
+        0.0494,
+        0.0615,
+        0.01934,
+        0.36592,
+        0.00836,
+        0.0,
+        0.09574,
+        0.12901,
+        0.06398,
+        0.08411,
+        0.19396,
+        0.00416,
+        0.0
+      ],
+      "basin_center_xyz": [
+        -0.1069,
+        -0.05021,
+        1.07033
+      ],
+      "saved_rgb_path": "/home/yangxi/bi_tobotwin/recovery_mvp/playbooks/handover_block/v1_1/demo_keyframes/handover_block_keyframe_1.png"
+    },
+    {
+      "source": "demo_keyframe_stats",
+      "keyframe_idx": 2,
+      "normalized_progress": 0.8002,
+      "workspace_center_offset_range_m": 0.08,
+      "reference_qpos_mean_14d": [
+        -0.25326,
+        1.47637,
+        0.97022,
+        0.4705,
+        0.83379,
+        0.01142,
+        1.0,
+        0.68451,
+        2.04994,
+        0.96587,
+        1.08509,
+        0.34094,
+        0.01453,
+        0.0
+      ],
+      "reference_qpos_std_14d": [
+        0.14674,
+        0.0862,
+        0.08724,
+        0.04047,
+        0.40225,
+        0.01626,
+        0.0,
+        0.04204,
+        0.02779,
+        0.03601,
+        0.0144,
+        0.15896,
+        0.00348,
+        0.0
+      ],
+      "basin_center_xyz": [
+        -0.20116,
+        -0.1037,
+        1.07425
+      ],
+      "saved_rgb_path": "/home/yangxi/bi_tobotwin/recovery_mvp/playbooks/handover_block/v1_1/demo_keyframes/handover_block_keyframe_2.png"
+    }
+  ]
+}

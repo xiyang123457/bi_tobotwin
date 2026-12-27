@@ -1,0 +1,55 @@
+﻿=== SCRIPT_SHA256 ===
+db79efb216b07840322e1d4572552f4b0ce34bffee03783fece1721cca2d3d06  /mnt/sda/students/yangxi/tmp/clean_diag_v1_1/record_clean_v1_1.py
+c136d197a35415870f8d4ffbaffbc2432d0ae6ae4b2a103dafeb5898411853d8  /mnt/sda/students/yangxi/tmp/clean_diag_v1_1/run_smoke_v1_1.sh
+f04a5b3510fcd0ac7ec9f501ec931159084957993f6a6aa0107b86480f256ebb  recovery_mvp/system1/frozen_dp_runner.py
+90bc69f155d587afefc1d1a811b9227d413bcc8dd5b5ada0c6370b9484b25b04  recovery_mvp/system2/anomaly_detector.py
+5bd544baa4cc7c125d188a749e747b0c3f13c39740e81c71d25cf9bc8d1ebe1d  recovery_mvp/system2/playbook_router.py
+ab628dd5581f08219206a4c14aa3de9a88fa70e1745a91bbca47c1a793dffb28  recovery_mvp/system1/inpainting_handoff.py
+4adce3bf209bf6386fd07e1082e61985c0f3b40dfff88baf262e55e4270ed158  recovery_mvp/system1/universal_primitives.py
+=== REMOTE_AUDIT ===
+[audit_anti_cheat] scanned=14 files, errors=0, warnings=0
+=== REMOTE_PYTEST ===
+============================= test session starts ==============================
+platform linux -- Python 3.10.22, pytest-9.2.0, pluggy-1.7.0 -- /mnt/sda/students/yangxi/miniforge3/envs/robotwin_mvp/bin/python
+cachedir: .pytest_cache
+rootdir: /home/yangxi/bi_tobotwin
+plugins: platformdirs-4.12.4, dash-4.5.2, hydra-core-1.3.8, anyio-4.16.0
+collecting ... collected 22 items
+
+recovery_mvp/tests/test_anti_cheat_and_guards.py::test_real_recovery_mvp_tree_passes_anti_cheat PASSED [  4%]
+recovery_mvp/tests/test_anti_cheat_and_guards.py::test_anti_cheat_blocks_privileged_sim_apis PASSED [  9%]
+recovery_mvp/tests/test_anti_cheat_and_guards.py::test_anti_cheat_blocks_task_hardcoding_and_direct_step_in_primitives PASSED [ 13%]
+recovery_mvp/tests/test_anti_cheat_and_guards.py::test_anti_cheat_allows_clean_generic_primitive_code PASSED [ 18%]
+recovery_mvp/tests/test_anti_cheat_and_guards.py::test_gpu_guard_enforces_env_allowed_ids_and_free_vram PASSED [ 22%]
+recovery_mvp/tests/test_anti_cheat_and_guards.py::test_vram_monitor_warning_threshold PASSED [ 27%]
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_guard1_clean_obs_wrapper_strips_privileged_keys PASSED [ 31%]
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_guard2_budgeted_env_unified_step_counter_no_overtime PASSED [ 36%]
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_grounding_3d_accuracy_cv_gl_consistency_and_invalid_depth PASSED [ 40%]
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_ik_gate_and_five_universal_primitives PASSED [ 45%]
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_inpainting_handoff_beats_hard_cut_on_continuity_and_preserves_obs_buffer PASSED [ 50%]
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_anomaly_detector_all_triggers_and_cooldown PASSED [ 54%]
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_qwen2d_parser_and_playbook_router_fail_loud PASSED [ 59%]
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_guard4_patch_validator_blocks_hardcoded_world_coords PASSED [ 63%]
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_system3_keyframe_extractor_compiler_and_agentchord_adapted PASSED [ 68%]
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_guard3_seed_isolation_and_frozen_playbook_enforcement PASSED [ 72%]
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_run_eval_end_to_end_and_summarize_gate1_verdicts PASSED [ 77%]
+recovery_mvp/tests/test_v1_1_universal_fixes.py::test_v1_1_fix1_anomaly_detector_zero_false_positives_and_true_triggers PASSED [ 81%]
+recovery_mvp/tests/test_v1_1_universal_fixes.py::test_v1_1_fix2_multistage_sync_and_steady_hold_safety_lock PASSED [ 86%]
+recovery_mvp/tests/test_v1_1_universal_fixes.py::test_v1_1_fix3_inpainting_time_alignment_gripper_safety_and_acc_drop PASSED [ 90%]
+recovery_mvp/tests/test_v1_1_universal_fixes.py::test_v1_1_fix4_reset_to_basin_anchor_qpos_and_validator PASSED [ 95%]
+recovery_mvp/tests/test_v1_1_universal_fixes.py::test_v1_1_dp_variance_probe_does_not_mutate_global_rng PASSED [100%]
+
+=============================== warnings summary ===============================
+recovery_mvp/tests/test_mvp_full_pipeline.py: 90 warnings
+recovery_mvp/tests/test_v1_1_universal_fixes.py: 33 warnings
+  /home/yangxi/bi_tobotwin/recovery_mvp/system1/frozen_dp_runner.py:52: DeprecationWarning: 'mode' parameter is deprecated and will be removed in Pillow 13 (2026-10-15)
+    Image.fromarray(arr, mode="RGB").resize((target_w, target_h), resample=Image.Resampling.BILINEAR),
+
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_system3_keyframe_extractor_compiler_and_agentchord_adapted
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_system3_keyframe_extractor_compiler_and_agentchord_adapted
+recovery_mvp/tests/test_mvp_full_pipeline.py::test_system3_keyframe_extractor_compiler_and_agentchord_adapted
+  /home/yangxi/bi_tobotwin/recovery_mvp/system3/demo_keyframe_extractor.py:177: DeprecationWarning: 'mode' parameter is deprecated and will be removed in Pillow 13 (2026-10-15)
+    Image.fromarray(rep_rgb[s_idx], mode="RGB").save(img_path)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================= 22 passed, 126 warnings in 4.82s =======================

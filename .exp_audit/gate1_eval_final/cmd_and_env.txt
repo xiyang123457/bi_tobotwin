@@ -1,0 +1,23 @@
+timestamp_start=2026-12-26T19:34:10+08:00
+tmux_session=gate1_eval
+master_log=/mnt/sda/students/yangxi/outputs/logs/gate1_eval_20261226_193410.log
+done_rc_file=/mnt/sda/students/yangxi/outputs/stage0_gate1_eval/DONE.rc
+pwd=/home/yangxi/bi_tobotwin
+python=/mnt/sda/students/yangxi/miniforge3/envs/robotwin_mvp/bin/python
+conda_env=robotwin_mvp
+HF_HUB_OFFLINE=1
+TRANSFORMERS_OFFLINE=1
+ROBOTWIN_ROOT=/mnt/sda/students/yangxi/RoboTwin
+DP_CKPT=/mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt
+test_manifest=/home/yangxi/bi_tobotwin/recovery_mvp/configs/seeds/handover_block_stage0_test.json
+shard_layout=8_shards_dual_gpu (shards 0..3 [3 seeds each] on GPU 0; shards 4..7 [2 seeds each] on GPU 1; stagger=6s per GPU)
+common_eval_flags=--task handover_block --split test --env_mode demo_randomized --stage0 --quantization bnb_nf4 --tau_var 0.12 --save_videos 0 --min_free_vram_gb 10.0
+groups:
+  G2_static_blind_hardcut -> recovery_mvp/playbooks/handover_block/agentchord_static.json -> /mnt/sda/students/yangxi/outputs/stage0_G2_static_blind_hardcut/episodes.jsonl
+  G3_calibrated_hardcut -> recovery_mvp/playbooks/handover_block/playbook_genK.json -> /mnt/sda/students/yangxi/outputs/stage0_G3_calibrated_hardcut/episodes.jsonl
+  G4_calibrated_inpainting -> recovery_mvp/playbooks/handover_block/playbook_genK.json -> /mnt/sda/students/yangxi/outputs/stage0_G4_calibrated_inpainting/episodes.jsonl
+shard_outputs_isolated_at=/mnt/sda/students/yangxi/outputs/stage0_gate1_eval/shards/<GROUP>/shard_{0..7} (excluded from stage0_<GROUP> to prevent summarize_metrics rglob duplication)
+summarize_cmd=python -u recovery_mvp/scripts/summarize_metrics.py --inputs /mnt/sda/students/yangxi/outputs/stage0_G2_static_blind_hardcut /mnt/sda/students/yangxi/outputs/stage0_G3_calibrated_hardcut /mnt/sda/students/yangxi/outputs/stage0_G4_calibrated_inpainting --gate gate1 --task handover_block --out_json /mnt/sda/students/yangxi/outputs/stage0_gate1_summary.json
+gpu_preflight:
+0, 48501, 49140, 0
+1, 48502, 49140, 0

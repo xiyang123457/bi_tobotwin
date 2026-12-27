@@ -1,0 +1,49 @@
+============================================================
+[gate1_eval] START group=G2_static_blind_hardcut playbook=recovery_mvp/playbooks/handover_block/agentchord_static.json time=2026-12-26T19:34:12+08:00
+0, 18, 48501, 49140, 0
+1, 18, 48502, 49140, 0
+[gate1_eval] G2_static_blind_hardcut mid-run GPU sample:
+0, 17615, 30905, 49140, 40
+1, 16426, 32094, 49140, 16
+[MERGE_OK] G2_static_blind_hardcut: rows=20 SR=0.00% max_vram=8.077GB -> /mnt/sda/students/yangxi/outputs/stage0_G2_static_blind_hardcut/episodes.jsonl
+[gate1_eval] DONE group=G2_static_blind_hardcut time=2026-12-26T19:40:24+08:00
+============================================================
+[gate1_eval] START group=G3_calibrated_hardcut playbook=recovery_mvp/playbooks/handover_block/playbook_genK.json time=2026-12-26T19:40:24+08:00
+0, 18, 48501, 49140, 0
+1, 18, 48502, 49140, 0
+[gate1_eval] G3_calibrated_hardcut mid-run GPU sample:
+0, 16767, 31753, 49140, 16
+1, 16524, 31996, 49140, 15
+[MERGE_OK] G3_calibrated_hardcut: rows=20 SR=0.00% max_vram=8.194GB -> /mnt/sda/students/yangxi/outputs/stage0_G3_calibrated_hardcut/episodes.jsonl
+[gate1_eval] DONE group=G3_calibrated_hardcut time=2026-12-26T19:49:41+08:00
+============================================================
+[gate1_eval] START group=G4_calibrated_inpainting playbook=recovery_mvp/playbooks/handover_block/playbook_genK.json time=2026-12-26T19:49:41+08:00
+0, 18, 48501, 49140, 0
+1, 18, 48502, 49140, 0
+[gate1_eval] G4_calibrated_inpainting mid-run GPU sample:
+0, 16753, 31767, 49140, 55
+1, 16488, 32032, 49140, 30
+[MERGE_OK] G4_calibrated_inpainting: rows=20 SR=0.00% max_vram=8.194GB -> /mnt/sda/students/yangxi/outputs/stage0_G4_calibrated_inpainting/episodes.jsonl
+[gate1_eval] DONE group=G4_calibrated_inpainting time=2026-12-26T19:59:09+08:00
+============================================================
+[gate1_eval] Running summarize_metrics.py --gate gate1 ...
+| Task | Group | Test N | SR | Survival@30 | PeakHandoffAcc | Latency (ms) | SafeAbstention | Peak VRAM (GB) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| handover_block | G2_static_blind_hardcut | 20 | 0.0% | 30.0% | 1865.41 | 924.5 | - | 8.08 |
+| handover_block | G3_calibrated_hardcut | 20 | 0.0% | 5.6% | 1406.50 | 1379.8 | - | 8.19 |
+| handover_block | G4_calibrated_inpainting | 20 | 0.0% | 21.1% | 1487.08 | 1352.7 | - | 8.19 |
+
+=== Gate Verdict ===
+{
+  "gate": "gate1",
+  "fairness_warnings": [],
+  "verdict": "HARD_STOP",
+  "reasons": [
+    "SR(G3) - SR(G2) = +0.00% (G3=0.00%, G2=0.00%)",
+    "PeakHandoffAcc: G3=1406.5024, G4=1487.0782",
+    "Survival@30: G3=0.0556, G4=0.2105"
+  ]
+}
+=== GPU_APPS_POST ===
+(none)
+[gate1_eval] ALL_DONE end=2026-12-26T19:59:09+08:00 rc=0

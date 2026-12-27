@@ -1,0 +1,29 @@
+[clean_diag_v1_1] START 2026-12-27T03:56:11+08:00 TS=20261227_035610
+[clean_diag_v1_1] ENV: HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 ROBOTWIN_ROOT=/mnt/sda/students/yangxi/RoboTwin
+0, 34, 48486, 49140, 0
+1, 18, 48502, 49140, 0
+[clean_diag_v1_1] GPU0 free=48486 MiB, GPU1 free=48502 MiB
+[clean_diag_v1_1] Dual-GPU split mode: GPU 0 = CalibHardCut + CalibInpaint; GPU 1 = BaseDP + StaticHardCut
+[clean_diag_v1_1] Launching BaseDP (G1_frozen_dp) on GPU 1, playbook=none
+[clean_diag_v1_1] Launching StaticHardCut (G2_static_blind_hardcut) on GPU 1, playbook=recovery_mvp/playbooks/handover_block/v1_1/agentchord_static.json
+[clean_diag_v1_1] Launching CalibHardCut (G3_calibrated_hardcut) on GPU 0, playbook=recovery_mvp/playbooks/handover_block/v1_1/playbook_genK.json
+[clean_diag_v1_1] Launching CalibInpaint (G4_calibrated_inpainting) on GPU 0, playbook=recovery_mvp/playbooks/handover_block/v1_1/playbook_genK.json
+[clean_diag_v1_1] mid-run GPU sample:
+0, 7122, 41398, 49140, 1
+1, 7367, 41152, 49140, 0
+[clean_diag_v1_1] worker RCs: BaseDP=0 StaticHardCut=0 CalibHardCut=0 CalibInpaint=0
+[clean_diag_v1_1] Composing 4-column side-by-side comparison videos...
+COMPARE_SELECTION: succ2=[1003, 1005], rescued_fail=[1010], unrescued_top4=[1002, 1006, 1007, 1008], total=7
+[COMPARE_OK] seed=1003 (baseOK) lens=(298, 298, 298, 298) max=298 -> compare_clean_v1_1_baseOK_seed1003_BaseDP_Static_CalibHC_CalibInp.mp4
+[COMPARE_OK] seed=1005 (baseOK) lens=(270, 270, 270, 270) max=270 -> compare_clean_v1_1_baseOK_seed1005_BaseDP_Static_CalibHC_CalibInp.mp4
+[COMPARE_OK] seed=1010 (RESCUED) lens=(801, 801, 801, 261) max=801 -> compare_clean_v1_1_RESCUED_seed1010_BaseDP_Static_CalibHC_CalibInp.mp4
+[COMPARE_OK] seed=1002 (fail) lens=(801, 801, 801, 801) max=801 -> compare_clean_v1_1_fail_seed1002_BaseDP_Static_CalibHC_CalibInp.mp4
+[COMPARE_OK] seed=1006 (fail) lens=(801, 801, 801, 801) max=801 -> compare_clean_v1_1_fail_seed1006_BaseDP_Static_CalibHC_CalibInp.mp4
+[COMPARE_OK] seed=1007 (fail) lens=(801, 801, 801, 801) max=801 -> compare_clean_v1_1_fail_seed1007_BaseDP_Static_CalibHC_CalibInp.mp4
+[COMPARE_OK] seed=1008 (fail) lens=(801, 362, 493, 477) max=801 -> compare_clean_v1_1_fail_seed1008_BaseDP_Static_CalibHC_CalibInp.mp4
+=== GPU_STATUS_POST ===
+0, 18, 48501, 49140, 0
+1, 18, 48502, 49140, 0
+=== MY_GPU_PROCS_POST ===
+(none)
+[clean_diag_v1_1] DONE 2026-12-27T04:22:45+08:00 rc=0

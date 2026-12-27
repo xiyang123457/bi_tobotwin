@@ -1,0 +1,17 @@
+timestamp_start=2026-12-26T18:14:09+08:00
+tmux_session=gate1_calibrate
+log_file=/mnt/sda/students/yangxi/outputs/logs/gate1_calibrate_20261226_181409.log
+done_rc_file=/mnt/sda/students/yangxi/outputs/gate1_calibrate/DONE.rc
+pwd=/home/yangxi/bi_tobotwin
+python=/mnt/sda/students/yangxi/miniforge3/envs/robotwin_mvp/bin/python
+conda_env=robotwin_mvp
+CUDA_VISIBLE_DEVICES=0
+HF_HUB_OFFLINE=1
+TRANSFORMERS_OFFLINE=1
+ROBOTWIN_ROOT=/mnt/sda/students/yangxi/RoboTwin
+DP_CKPT=/mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt
+RAW_DEMO_DIR=/mnt/sda/students/yangxi/datasets/robotwin_raw/demo_clean_mvp_100/handover_block/aloha_agilex
+cmd=CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -u recovery_mvp/scripts/run_calibration.py --mode calibrate --task handover_block --stage 0 --robotwin_root "/mnt/sda/students/yangxi/RoboTwin" --dp_ckpt "/mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt" --raw_demo_dir "/mnt/sda/students/yangxi/datasets/robotwin_raw/demo_clean_mvp_100/handover_block/aloha_agilex" --rounds 2 --min_free_vram_gb 16.0
+gpu_preflight:
+0, 48501, 49140, 0
+1, 48502, 49140, 0

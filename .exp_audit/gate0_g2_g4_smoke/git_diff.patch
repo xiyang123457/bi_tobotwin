@@ -1,0 +1,300 @@
+﻿diff --git a/recovery_mvp/system3/agentchord_adapted.py b/recovery_mvp/system3/agentchord_adapted.py
+index 933b907..2e88cd8 100644
+--- a/recovery_mvp/system3/agentchord_adapted.py
++++ b/recovery_mvp/system3/agentchord_adapted.py
+@@ -62,6 +62,7 @@ def _arranger_prompt(task_name: str, task_instruction: str, task_graph: dict[str
+         f"Task instruction: {task_instruction}\n"
+         f"Allowed primitives: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}\n"
+         f"Allowed 3D placeholders (NEVER output literal world [x,y,z]): {sorted(ALLOWED_3D_PLACEHOLDERS)}\n"
++        'Allowed anomaly types: ["stall", "empty_grasp", "slip", "dp_high_variance"]\n'
+         f"Nominal Task Graph:\n{json.dumps(task_graph, ensure_ascii=False, indent=2)}\n\n"
+         "Output STRICT JSON representing agent_recovery_spec:\n"
+         "{\n"
+@@ -88,19 +89,83 @@ def _conductor_prompt(
+     return (
+         "You are the CONDUCTOR role in AgentChord.\n"
+         "Compile the Composer's task graph and Arranger's recovery branches into a single frozen executable Playbook JSON.\n"
+-        "HARD CONSTRAINTS:\n"
+-        f"1. ONLY use primitives: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}.\n"
+-        f"2. NEVER output literal 3D world coordinates; ONLY use placeholders: {sorted(ALLOWED_3D_PLACEHOLDERS)}.\n"
++        "HARD CONSTRAINTS (STRICTLY VALIDATED BY LINTER — VIOLATION WILL FAIL COMPILATION):\n"
++        f"1. ONLY use exact primitive names: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}.\n"
++        f"2. NEVER output literal 3D world coordinates like [0.1, 0.0, 0.8]; ONLY use symbolic placeholders: {sorted(ALLOWED_3D_PLACEHOLDERS)}.\n"
+         "3. Every recovery rule MUST set handoff_mode to 'hard_cut' (AgentChord baseline flush+reseed handoff).\n"
+-        "4. Include a retry_count_gte=2 SAFE_ABORT rule in each stage.\n"
+-        "5. Keep clearances/offsets in [0.02, 0.15], workspace_center_offset_range_m in [0.08, 0.25], yes_threshold in [0.1, 0.95].\n\n"
++        "4. Use exact key 'action_sequence' (NEVER 'primitive_plan') for the non-empty list of primitive steps in each rule.\n"
++        "5. dp_basin_anchor.workspace_center_offset_range_m MUST be a SINGLE float scalar in [0.08, 0.25] (e.g., 0.14), NEVER a list like [0.08, 0.25].\n"
++        "6. visual_predicates[] items MUST have: pred_id (non-empty string), camera ('head_camera' | 'left_wrist' | 'right_wrist'), "
++        "question_yn (non-empty Yes/No question string), yes_threshold (single float in [0.10, 0.95], e.g., 0.60).\n"
++        "7. recovery_rules[] items MUST have: rule_id (string), priority (int, lower runs first), when (object), action_sequence (non-empty list), handoff_mode ('hard_cut').\n"
++        '   - when.anomaly_types (optional list): subset of ["stall", "empty_grasp", "slip", "dp_high_variance"].\n'
++        "   - when.predicates (optional dict): map from declared pred_id (MUST exist in this stage's visual_predicates) to boolean true/false.\n"
++        "   - when.geometry_cond (optional string): MUST strictly match 'dist_to_basin_center (>|>=|<|<=) <float>' (e.g., 'dist_to_basin_center > 0.14') or omit.\n"
++        "   - when.retry_count_lt / when.retry_count_gte (optional int in [1, 3]).\n"
++        "8. Exact primitive arg schemas (arm MUST be 'left' or 'right'; clearances/offsets/lift_z/retreat_dist_m MUST be single floats in [0.02, 0.15]):\n"
++        '   - release_and_retreat: {"arm": "left"|"right", "retreat_dist_m": 0.06, "open_gripper": true}\n'
++        '   - yield_to_safe: {"arm": "left"|"right"}\n'
++        '   - align_to_pose: {"arm": "left"|"right", "target_xyz": "$obj_3d_xyz", "pre_offset_z": 0.08}\n'
++        '   - push_to_region: {"arm": "left"|"right", "src_xyz": "$obj_3d_xyz", "dst_xyz": "$stage_basin_center", "clearance_z": 0.05}\n'
++        '   - grasp_target: {"arm": "left"|"right", "target_xyz": "$obj_3d_xyz", "grasp_yaw": 0.0, "lift_z": 0.08}\n'
++        '   - SAFE_ABORT: {"reason": "max_retry_exceeded"}\n'
++        "9. Every stage MUST include a final SAFE_ABORT rule with priority=99, when={'retry_count_gte': 2}, "
++        "action_sequence=[{'primitive': 'SAFE_ABORT', 'args': {'reason': 'max_retry_exceeded'}}], handoff_mode='hard_cut'.\n\n"
+         f"Task: {task_name} | Instruction: {task_instruction}\n"
+         f"Composer Graph:\n{json.dumps(task_graph, ensure_ascii=False, indent=2)}\n\n"
+         f"Arranger Recovery Spec:\n{json.dumps(recovery_spec, ensure_ascii=False, indent=2)}\n\n"
+-        "Output STRICT JSON with top-level keys:\n"
+-        "schema_version ('1.0'), task_name, generation ('agentchord_static'), frozen (true), compiler_model, stages[].\n"
+-        "Each stage has: stage_id, description, target_object_description, dp_basin_anchor (with source='static_blind_init_frame' and workspace_center_offset_range_m), "
+-        "visual_predicates[], recovery_rules[]."
++        "Output STRICT JSON following this exact schema template:\n"
++        "{\n"
++        '  "schema_version": "1.0",\n'
++        f'  "task_name": "{task_name}",\n'
++        '  "generation": "agentchord_static",\n'
++        '  "frozen": true,\n'
++        '  "compiler_model": "gemini-4-neon",\n'
++        '  "stages": [\n'
++        "    {\n"
++        '      "stage_id": "S1_example",\n'
++        '      "description": "Concise stage description",\n'
++        '      "target_object_description": "Target object description for 2D grounding",\n'
++        '      "dp_basin_anchor": {\n'
++        '        "source": "static_blind_init_frame",\n'
++        '        "workspace_center_offset_range_m": 0.14\n'
++        "      },\n"
++        '      "visual_predicates": [\n'
++        "        {\n"
++        '          "pred_id": "p_target_grasped",\n'
++        '          "camera": "head_camera",\n'
++        '          "question_yn": "Is the target object securely grasped by the active gripper?",\n'
++        '          "yes_threshold": 0.60\n'
++        "        }\n"
++        "      ],\n"
++        '      "recovery_rules": [\n'
++        "        {\n"
++        '          "rule_id": "r_retry_grasp",\n'
++        '          "priority": 10,\n'
++        '          "when": {\n'
++        '            "anomaly_types": ["empty_grasp", "stall"],\n'
++        '            "predicates": {"p_target_grasped": false},\n'
++        '            "retry_count_lt": 2\n'
++        "          },\n"
++        '          "action_sequence": [\n'
++        '            {"primitive": "release_and_retreat", "args": {"arm": "left", "retreat_dist_m": 0.06, "open_gripper": true}},\n'
++        '            {"primitive": "grasp_target", "args": {"arm": "left", "target_xyz": "$obj_3d_xyz", "grasp_yaw": 0.0, "lift_z": 0.08}}\n'
++        "          ],\n"
++        '          "handoff_mode": "hard_cut"\n'
++        "        },\n"
++        "        {\n"
++        '          "rule_id": "r_max_retry_abort",\n'
++        '          "priority": 99,\n'
++        '          "when": {"retry_count_gte": 2},\n'
++        '          "action_sequence": [\n'
++        '            {"primitive": "SAFE_ABORT", "args": {"reason": "max_retry_exceeded"}}\n'
++        "          ],\n"
++        '          "handoff_mode": "hard_cut"\n'
++        "        }\n"
++        "      ]\n"
++        "    }\n"
++        "  ]\n"
++        "}"
+     )
+ 
+ 
+@@ -111,7 +176,7 @@ class AgentChordAdaptedCompiler:
+         self,
+         *,
+         client: Any | None = None,
+-        compiler_model: str = "gemini-4-neon-medium",
++        compiler_model: str = "gemini-4-neon",
+         thinking_level: str = "MEDIUM",
+     ) -> None:
+         self.compiler_model = compiler_model
+diff --git a/recovery_mvp/system3/compiler_neon.py b/recovery_mvp/system3/compiler_neon.py
+index 3b38e61..047f036 100644
+--- a/recovery_mvp/system3/compiler_neon.py
++++ b/recovery_mvp/system3/compiler_neon.py
+@@ -114,7 +114,7 @@ class GeminiNeonClient:
+         load_env_file()
+ 
+         self.locked_model = (
+-            locked_model or os.environ.get("GEMINI_MODEL_ID") or "gemini-4-neon-medium"
++            locked_model or os.environ.get("GEMINI_MODEL_ID") or "gemini-4-neon"
+         ).strip()
+         self.thinking_level = (os.environ.get("GEMINI_THINKING_LEVEL") or thinking_level).strip().upper()
+         self.max_retries = max(1, int(max_retries))
+@@ -262,19 +262,83 @@ def _build_gen0_prompt(
+         "on an Aloha-AgileX 14D robot.\n"
+         f"Task name: {task_name}\n"
+         f"Task instruction: {task_instruction}\n"
+-        f"Allowed primitives (ONLY use these exact names): {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}\n"
+-        f"Allowed 3D symbolic placeholders (NEVER output literal [x, y, z] coordinates!): {sorted(ALLOWED_3D_PLACEHOLDERS)}\n"
+-        "Allowed cameras: head_camera (default), left_wrist / right_wrist (ONLY for local grasp confirmation).\n"
+-        "Allowed scalar bounds: clearance_z/pre_offset_z/lift_z/retreat_dist_m in [0.02, 0.15], "
+-        "workspace_center_offset_range_m in [0.08, 0.25], retry_count_lt/gte in [1, 3], yes_threshold in [0.1, 0.95].\n"
++        "HARD CONSTRAINTS (STRICTLY VALIDATED BY LINTER — VIOLATION WILL FAIL COMPILATION):\n"
++        f"1. ONLY use exact primitive names: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}.\n"
++        f"2. NEVER output literal 3D world coordinates like [0.1, 0.0, 0.8]; ONLY use symbolic placeholders: {sorted(ALLOWED_3D_PLACEHOLDERS)}.\n"
++        "3. Every recovery rule MUST set handoff_mode to 'inpainting'.\n"
++        "4. Use exact key 'action_sequence' for the non-empty list of primitive steps in each rule.\n"
++        "5. dp_basin_anchor.workspace_center_offset_range_m MUST be a SINGLE float scalar in [0.08, 0.25] (e.g., 0.14), NEVER a list like [0.08, 0.25].\n"
++        "6. visual_predicates[] items MUST have: pred_id (non-empty string), camera ('head_camera' | 'left_wrist' | 'right_wrist', default 'head_camera'), "
++        "question_yn (non-empty Yes/No question string), yes_threshold (single float in [0.10, 0.95], e.g., 0.60).\n"
++        "7. recovery_rules[] items MUST have: rule_id (string), priority (int, lower runs first), when (object), action_sequence (non-empty list), handoff_mode ('inpainting').\n"
++        '   - when.anomaly_types (optional list): subset of ["stall", "empty_grasp", "slip", "dp_high_variance"].\n'
++        "   - when.predicates (optional dict): map from declared pred_id (MUST exist in this stage's visual_predicates) to boolean true/false.\n"
++        "   - when.geometry_cond (optional string): MUST strictly match 'dist_to_basin_center (>|>=|<|<=) <float>' (e.g., 'dist_to_basin_center > 0.14') or omit.\n"
++        "   - when.retry_count_lt / when.retry_count_gte (optional int in [1, 3]).\n"
++        "8. Exact primitive arg schemas (arm MUST be 'left' or 'right'; clearances/offsets/lift_z/retreat_dist_m MUST be single floats in [0.02, 0.15]):\n"
++        '   - release_and_retreat: {"arm": "left"|"right", "retreat_dist_m": 0.06, "open_gripper": true}\n'
++        '   - yield_to_safe: {"arm": "left"|"right"}\n'
++        '   - align_to_pose: {"arm": "left"|"right", "target_xyz": "$obj_3d_xyz", "pre_offset_z": 0.08}\n'
++        '   - push_to_region: {"arm": "left"|"right", "src_xyz": "$obj_3d_xyz", "dst_xyz": "$stage_basin_center", "clearance_z": 0.05}\n'
++        '   - grasp_target: {"arm": "left"|"right", "target_xyz": "$obj_3d_xyz", "grasp_yaw": 0.0, "lift_z": 0.08}\n'
++        '   - SAFE_ABORT: {"reason": "max_retry_exceeded"}\n'
++        "9. Every stage MUST include a final SAFE_ABORT rule with priority=99, when={'retry_count_gte': 2}, "
++        "action_sequence=[{'primitive': 'SAFE_ABORT', 'args': {'reason': 'max_retry_exceeded'}}], handoff_mode='inpainting'.\n\n"
+         "Legitimate DP training demo keyframe statistics:\n"
+         f"{json.dumps(keyframe_meta, ensure_ascii=False, indent=2)}\n\n"
+-        "Output STRICT JSON matching schema_version '1.0' with top-level keys:\n"
+-        "schema_version, task_name, generation ('gen_0'), frozen (false), compiler_model, stages[].\n"
+-        "Each stage MUST have: stage_id, description, target_object_description, dp_basin_anchor, "
+-        "visual_predicates[] (with pred_id, camera, question_yn, yes_threshold), "
+-        "recovery_rules[] (sorted by priority, each with rule_id, priority, when, action_sequence, handoff_mode='inpainting', "
+-        "including a final SAFE_ABORT rule when retry_count_gte >= 2)."
++        "Output STRICT JSON following this exact schema template:\n"
++        "{\n"
++        '  "schema_version": "1.0",\n'
++        f'  "task_name": "{task_name}",\n'
++        '  "generation": "gen_0",\n'
++        '  "frozen": false,\n'
++        '  "compiler_model": "gemini-4-neon",\n'
++        '  "stages": [\n'
++        "    {\n"
++        '      "stage_id": "S1_example",\n'
++        '      "description": "Concise stage description",\n'
++        '      "target_object_description": "Target object description for 2D grounding",\n'
++        '      "dp_basin_anchor": {\n'
++        '        "source": "demo_keyframe_stats",\n'
++        '        "workspace_center_offset_range_m": 0.14\n'
++        "      },\n"
++        '      "visual_predicates": [\n'
++        "        {\n"
++        '          "pred_id": "p_target_grasped",\n'
++        '          "camera": "head_camera",\n'
++        '          "question_yn": "Is the target object securely grasped by the active gripper?",\n'
++        '          "yes_threshold": 0.60\n'
++        "        }\n"
++        "      ],\n"
++        '      "recovery_rules": [\n'
++        "        {\n"
++        '          "rule_id": "r_recenter_to_basin",\n'
++        '          "priority": 10,\n'
++        '          "when": {\n'
++        '            "anomaly_types": ["empty_grasp", "stall", "dp_high_variance"],\n'
++        '            "predicates": {"p_target_grasped": false},\n'
++        '            "geometry_cond": "dist_to_basin_center > 0.14",\n'
++        '            "retry_count_lt": 2\n'
++        "          },\n"
++        '          "action_sequence": [\n'
++        '            {"primitive": "release_and_retreat", "args": {"arm": "left", "retreat_dist_m": 0.06, "open_gripper": true}},\n'
++        '            {"primitive": "push_to_region", "args": {"arm": "left", "src_xyz": "$obj_3d_xyz", "dst_xyz": "$stage_basin_center", "clearance_z": 0.05}}\n'
++        "          ],\n"
++        '          "handoff_mode": "inpainting"\n'
++        "        },\n"
++        "        {\n"
++        '          "rule_id": "r_max_retry_abort",\n'
++        '          "priority": 99,\n'
++        '          "when": {"retry_count_gte": 2},\n'
++        '          "action_sequence": [\n'
++        '            {"primitive": "SAFE_ABORT", "args": {"reason": "max_retry_exceeded"}}\n'
++        "          ],\n"
++        '          "handoff_mode": "inpainting"\n'
++        "        }\n"
++        "      ]\n"
++        "    }\n"
++        "  ]\n"
++        "}"
+     )
+ 
+ 
+@@ -297,23 +361,60 @@ def _build_calibration_patch_prompt(
+     return (
+         "You are System 3 performing offline failure calibration on a strictly isolated calibration split.\n"
+         "Inspect the failure multi-frame images and failure logs below, and output a GENERAL rule-level JSON patch.\n"
+-        "HARD ANTI-CHEAT RULES:\n"
++        "HARD ANTI-CHEAT & SCHEMA RULES (STRICTLY VALIDATED BY LINTER):\n"
+         f"1. NEVER write literal 3D world coordinates like [0.12, -0.05, 0.78]! ONLY use placeholders: {sorted(ALLOWED_3D_PLACEHOLDERS)}.\n"
+-        f"2. ONLY use primitives: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}.\n"
+-        "3. Tuned scalars MUST stay within general physical bounds: empty_grasp_width_m in [0.005, 0.03], "
+-        "edge_safe_radius_m/workspace_center_offset_range_m in [0.08, 0.25], clearances in [0.02, 0.15], retry in [1, 3].\n\n"
++        f"2. ONLY use exact primitives: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}.\n"
++        "3. Tuned scalars MUST be SINGLE float/int scalars within general physical bounds (NEVER lists): "
++        "empty_grasp_width_m in [0.005, 0.03], edge_safe_radius_m/workspace_center_offset_range_m in [0.08, 0.25], "
++        "clearance_z/pre_offset_z/lift_z/retreat_dist_m in [0.02, 0.15], yes_threshold in [0.10, 0.95], retry_count_lt/gte in [1, 3].\n"
++        "4. Each entry in stage_patches[] MUST reference an existing stage_id from Current Playbook.\n"
++        "5. Each item in add_predicates[] MUST have: pred_id (non-empty string), camera ('head_camera' | 'left_wrist' | 'right_wrist'), "
++        "question_yn (non-empty string), yes_threshold (single float in [0.10, 0.95]).\n"
++        "6. Each item in upsert_rules[] MUST have: rule_id (string), priority (int), when (object with optional "
++        'anomaly_types subset of ["stall", "empty_grasp", "slip", "dp_high_variance"], predicates referencing declared pred_id, '
++        "geometry_cond matching 'dist_to_basin_center (>|>=|<|<=) <float>', retry_count_lt/gte in [1, 3]), "
++        "action_sequence (non-empty list of {'primitive': ..., 'args': ...}), handoff_mode ('inpainting').\n"
++        "7. Exact primitive arg schemas (arm MUST be 'left' or 'right'):\n"
++        '   - release_and_retreat: {"arm": "left"|"right", "retreat_dist_m": 0.06, "open_gripper": true}\n'
++        '   - yield_to_safe: {"arm": "left"|"right"}\n'
++        '   - align_to_pose: {"arm": "left"|"right", "target_xyz": "$obj_3d_xyz", "pre_offset_z": 0.08}\n'
++        '   - push_to_region: {"arm": "left"|"right", "src_xyz": "$obj_3d_xyz", "dst_xyz": "$stage_basin_center", "clearance_z": 0.05}\n'
++        '   - grasp_target: {"arm": "left"|"right", "target_xyz": "$obj_3d_xyz", "grasp_yaw": 0.0, "lift_z": 0.08}\n'
++        '   - SAFE_ABORT: {"reason": "max_retry_exceeded"}\n\n'
+         f"Current Playbook:\n{json.dumps(base_playbook, ensure_ascii=False, indent=2)}\n\n"
+         f"Calibration Failure Logs:\n{json.dumps(summary_rows, ensure_ascii=False, indent=2)}\n\n"
+-        "Return STRICT JSON patch object with optional keys:\n"
++        "Return STRICT JSON patch object following this exact schema:\n"
+         "{\n"
+         '  "rationale": "concise general failure attribution",\n'
+         '  "calibrated_thresholds": {"empty_grasp_width_m": 0.008},\n'
+         '  "stage_patches": [\n'
+         "    {\n"
+-        '      "stage_id": "...",\n'
++        '      "stage_id": "<existing_stage_id>",\n'
+         '      "workspace_center_offset_range_m": 0.14,\n'
+-        '      "add_predicates": [...],\n'
+-        '      "upsert_rules": [...]\n'
++        '      "add_predicates": [\n'
++        "        {\n"
++        '          "pred_id": "p_new_check",\n'
++        '          "camera": "head_camera",\n'
++        '          "question_yn": "Yes/No visual check question?",\n'
++        '          "yes_threshold": 0.60\n'
++        "        }\n"
++        "      ],\n"
++        '      "upsert_rules": [\n'
++        "        {\n"
++        '          "rule_id": "r_patched_rule",\n'
++        '          "priority": 15,\n'
++        '          "when": {\n'
++        '            "anomaly_types": ["empty_grasp", "stall"],\n'
++        '            "predicates": {"p_new_check": false},\n'
++        '            "retry_count_lt": 2\n'
++        "          },\n"
++        '          "action_sequence": [\n'
++        '            {"primitive": "release_and_retreat", "args": {"arm": "left", "retreat_dist_m": 0.06, "open_gripper": true}},\n'
++        '            {"primitive": "grasp_target", "args": {"arm": "left", "target_xyz": "$obj_3d_xyz", "grasp_yaw": 0.0, "lift_z": 0.08}}\n'
++        "          ],\n"
++        '          "handoff_mode": "inpainting"\n'
++        "        }\n"
++        "      ]\n"
+         "    }\n"
+         "  ]\n"
+         "}"
+@@ -327,7 +428,7 @@ class System3Compiler:
+         self,
+         *,
+         client: Any | None = None,
+-        compiler_model: str = "gemini-4-neon-medium",
++        compiler_model: str = "gemini-4-neon",
+         thinking_level: str = "MEDIUM",
+     ) -> None:
+         self.compiler_model = compiler_model

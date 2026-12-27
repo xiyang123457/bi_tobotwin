@@ -10,6 +10,7 @@ ckpts/
 *.mp4
 *.zarr/
 recovery_mvp/outputs/
+outputs_local/
 __pycache__/
 *.py[cod]
 .pytest_cache/

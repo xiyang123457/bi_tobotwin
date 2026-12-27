@@ -1,0 +1,653 @@
+{
+  "schema_version": "1.0",
+  "task_name": "handover_block",
+  "generation": "agentchord_static",
+  "frozen": true,
+  "compiler_model": "gemini-4-neon",
+  "stages": [
+    {
+      "stage_id": "S1_grasp_red_block_left",
+      "description": "Move the left arm to the red block on the table and close the left gripper to grasp it.",
+      "target_object_description": "tall red rectangular block standing upright on the left side of the white tabletop",
+      "dp_basin_anchor": {
+        "source": "static_blind_init_frame",
+        "workspace_center_offset_range_m": 0.14
+      },
+      "visual_predicates": [
+        {
+          "pred_id": "p_left_grasped_red_block",
+          "camera": "head_camera",
+          "question_yn": "Is the red block securely held inside the left gripper?",
+          "yes_threshold": 0.6
+        }
+      ],
+      "recovery_rules": [
+        {
+          "rule_id": "r_s1_recenter_displaced_block",
+          "priority": 10,
+          "when": {
+            "anomaly_types": [
+              "empty_grasp",
+              "stall",
+              "dp_high_variance"
+            ],
+            "predicates": {
+              "p_left_grasped_red_block": false
+            },
+            "geometry_cond": "dist_to_basin_center > 0.14",
+            "retry_count_lt": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "release_and_retreat",
+              "args": {
+                "arm": "left",
+                "retreat_dist_m": 0.06,
+                "open_gripper": true
+              }
+            },
+            {
+              "primitive": "yield_to_safe",
+              "args": {
+                "arm": "right"
+              }
+            },
+            {
+              "primitive": "push_to_region",
+              "args": {
+                "arm": "left",
+                "src_xyz": "$obj_3d_xyz",
+                "dst_xyz": "$stage_basin_center",
+                "clearance_z": 0.05
+              }
+            },
+            {
+              "primitive": "align_to_pose",
+              "args": {
+                "arm": "left",
+                "target_qpos": "$stage_anchor_qpos"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        },
+        {
+          "rule_id": "r_s1_retry_grasp_reset",
+          "priority": 20,
+          "when": {
+            "anomaly_types": [
+              "empty_grasp",
+              "stall",
+              "dp_high_variance"
+            ],
+            "predicates": {
+              "p_left_grasped_red_block": false
+            },
+            "retry_count_lt": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "release_and_retreat",
+              "args": {
+                "arm": "left",
+                "retreat_dist_m": 0.06,
+                "open_gripper": true
+              }
+            },
+            {
+              "primitive": "yield_to_safe",
+              "args": {
+                "arm": "right"
+              }
+            },
+            {
+              "primitive": "align_to_pose",
+              "args": {
+                "arm": "left",
+                "target_qpos": "$stage_anchor_qpos"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        },
+        {
+          "rule_id": "r_s1_max_retry_abort",
+          "priority": 99,
+          "when": {
+            "retry_count_gte": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "SAFE_ABORT",
+              "args": {
+                "reason": "max_retry_exceeded"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        }
+      ]
+    },
+    {
+      "stage_id": "S2_lift_to_handover_pose",
+      "description": "Lift the red block off the table with the left arm and move it to a central handover position accessible to the right arm.",
+      "target_object_description": "tall red rectangular block held by the left gripper",
+      "dp_basin_anchor": {
+        "source": "static_blind_init_frame",
+        "workspace_center_offset_range_m": 0.14
+      },
+      "visual_predicates": [
+        {
+          "pred_id": "p_left_holding_lifted",
+          "camera": "head_camera",
+          "question_yn": "Is the red block still held off the table by the left gripper?",
+          "yes_threshold": 0.6
+        }
+      ],
+      "recovery_rules": [
+        {
+          "rule_id": "r_s2_slip_reset",
+          "priority": 10,
+          "when": {
+            "anomaly_types": [
+              "slip",
+              "empty_grasp"
+            ],
+            "predicates": {
+              "p_left_holding_lifted": false
+            },
+            "retry_count_lt": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "release_and_retreat",
+              "args": {
+                "arm": "left",
+                "retreat_dist_m": 0.06,
+                "open_gripper": true
+              }
+            },
+            {
+              "primitive": "yield_to_safe",
+              "args": {
+                "arm": "right"
+              }
+            },
+            {
+              "primitive": "align_to_pose",
+              "args": {
+                "arm": "left",
+                "target_qpos": "$stage_anchor_qpos"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        },
+        {
+          "rule_id": "r_s2_stall_realign",
+          "priority": 20,
+          "when": {
+            "anomaly_types": [
+              "stall",
+              "dp_high_variance"
+            ],
+            "predicates": {
+              "p_left_holding_lifted": true
+            },
+            "retry_count_lt": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "yield_to_safe",
+              "args": {
+                "arm": "right"
+              }
+            },
+            {
+              "primitive": "align_to_pose",
+              "args": {
+                "arm": "left",
+                "target_qpos": "$stage_anchor_qpos"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        },
+        {
+          "rule_id": "r_s2_max_retry_abort",
+          "priority": 99,
+          "when": {
+            "retry_count_gte": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "SAFE_ABORT",
+              "args": {
+                "reason": "max_retry_exceeded"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        }
+      ]
+    },
+    {
+      "stage_id": "S3_handover_to_right_arm",
+      "description": "Move the right arm to grasp the exposed portion of the red block, then open and retract the left gripper.",
+      "target_object_description": "tall red rectangular block held in the central handover zone by the left gripper",
+      "dp_basin_anchor": {
+        "source": "static_blind_init_frame",
+        "workspace_center_offset_range_m": 0.14
+      },
+      "visual_predicates": [
+        {
+          "pred_id": "p_grippers_clear",
+          "camera": "head_camera",
+          "question_yn": "Are the left and right grippers clear of collision while aligning on the red block?",
+          "yes_threshold": 0.6
+        },
+        {
+          "pred_id": "p_right_grasped_red_block",
+          "camera": "head_camera",
+          "question_yn": "Is the red block securely held by the right gripper?",
+          "yes_threshold": 0.6
+        }
+      ],
+      "recovery_rules": [
+        {
+          "rule_id": "r_s3_bimanual_interference",
+          "priority": 10,
+          "when": {
+            "anomaly_types": [
+              "stall",
+              "dp_high_variance"
+            ],
+            "predicates": {
+              "p_grippers_clear": false
+            },
+            "retry_count_lt": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "yield_to_safe",
+              "args": {
+                "arm": "right"
+              }
+            },
+            {
+              "primitive": "align_to_pose",
+              "args": {
+                "arm": "right",
+                "target_qpos": "$stage_anchor_qpos"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        },
+        {
+          "rule_id": "r_s3_failed_handover_grasp",
+          "priority": 20,
+          "when": {
+            "anomaly_types": [
+              "empty_grasp",
+              "slip"
+            ],
+            "predicates": {
+              "p_right_grasped_red_block": false
+            },
+            "retry_count_lt": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "release_and_retreat",
+              "args": {
+                "arm": "right",
+                "retreat_dist_m": 0.06,
+                "open_gripper": true
+              }
+            },
+            {
+              "primitive": "yield_to_safe",
+              "args": {
+                "arm": "left"
+              }
+            },
+            {
+              "primitive": "align_to_pose",
+              "args": {
+                "arm": "right",
+                "target_qpos": "$stage_anchor_qpos"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        },
+        {
+          "rule_id": "r_s3_max_retry_abort",
+          "priority": 99,
+          "when": {
+            "retry_count_gte": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "SAFE_ABORT",
+              "args": {
+                "reason": "max_retry_exceeded"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        }
+      ]
+    },
+    {
+      "stage_id": "S4_transport_to_blue_pad",
+      "description": "Move the right arm holding the red block to a position directly above the blue pad.",
+      "target_object_description": "flat blue square pad on the right side of the white tabletop",
+      "dp_basin_anchor": {
+        "source": "static_blind_init_frame",
+        "workspace_center_offset_range_m": 0.14
+      },
+      "visual_predicates": [
+        {
+          "pred_id": "p_right_holding_transport",
+          "camera": "head_camera",
+          "question_yn": "Is the red block still securely held by the right gripper during transport?",
+          "yes_threshold": 0.6
+        }
+      ],
+      "recovery_rules": [
+        {
+          "rule_id": "r_s4_slip_recenter",
+          "priority": 10,
+          "when": {
+            "anomaly_types": [
+              "slip",
+              "empty_grasp"
+            ],
+            "predicates": {
+              "p_right_holding_transport": false
+            },
+            "geometry_cond": "dist_to_basin_center > 0.14",
+            "retry_count_lt": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "release_and_retreat",
+              "args": {
+                "arm": "right",
+                "retreat_dist_m": 0.06,
+                "open_gripper": true
+              }
+            },
+            {
+              "primitive": "push_to_region",
+              "args": {
+                "arm": "right",
+                "src_xyz": "$obj_3d_xyz",
+                "dst_xyz": "$stage_basin_center",
+                "clearance_z": 0.05
+              }
+            },
+            {
+              "primitive": "align_to_pose",
+              "args": {
+                "arm": "right",
+                "target_qpos": "$stage_anchor_qpos"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        },
+        {
+          "rule_id": "r_s4_slip_reset",
+          "priority": 20,
+          "when": {
+            "anomaly_types": [
+              "slip",
+              "empty_grasp"
+            ],
+            "predicates": {
+              "p_right_holding_transport": false
+            },
+            "retry_count_lt": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "release_and_retreat",
+              "args": {
+                "arm": "right",
+                "retreat_dist_m": 0.06,
+                "open_gripper": true
+              }
+            },
+            {
+              "primitive": "align_to_pose",
+              "args": {
+                "arm": "right",
+                "target_qpos": "$stage_anchor_qpos"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        },
+        {
+          "rule_id": "r_s4_transport_stall",
+          "priority": 30,
+          "when": {
+            "anomaly_types": [
+              "stall",
+              "dp_high_variance"
+            ],
+            "predicates": {
+              "p_right_holding_transport": true
+            },
+            "retry_count_lt": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "yield_to_safe",
+              "args": {
+                "arm": "left"
+              }
+            },
+            {
+              "primitive": "align_to_pose",
+              "args": {
+                "arm": "right",
+                "target_qpos": "$stage_anchor_qpos"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        },
+        {
+          "rule_id": "r_s4_max_retry_abort",
+          "priority": 99,
+          "when": {
+            "retry_count_gte": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "SAFE_ABORT",
+              "args": {
+                "reason": "max_retry_exceeded"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        }
+      ]
+    },
+    {
+      "stage_id": "S5_place_on_blue_pad",
+      "description": "Lower the red block onto the blue pad, open the right gripper to release it, and retract the right arm.",
+      "target_object_description": "flat blue square pad on the right side of the white tabletop",
+      "dp_basin_anchor": {
+        "source": "static_blind_init_frame",
+        "workspace_center_offset_range_m": 0.14
+      },
+      "visual_predicates": [
+        {
+          "pred_id": "p_block_placed_on_pad",
+          "camera": "head_camera",
+          "question_yn": "Is the red block resting stably on the blue pad?",
+          "yes_threshold": 0.6
+        }
+      ],
+      "recovery_rules": [
+        {
+          "rule_id": "r_s5_placement_realign",
+          "priority": 10,
+          "when": {
+            "anomaly_types": [
+              "stall",
+              "dp_high_variance"
+            ],
+            "predicates": {
+              "p_block_placed_on_pad": false
+            },
+            "retry_count_lt": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "yield_to_safe",
+              "args": {
+                "arm": "left"
+              }
+            },
+            {
+              "primitive": "align_to_pose",
+              "args": {
+                "arm": "right",
+                "target_xyz": "$stage_basin_center",
+                "pre_offset_z": 0.08
+              }
+            },
+            {
+              "primitive": "align_to_pose",
+              "args": {
+                "arm": "right",
+                "target_qpos": "$stage_anchor_qpos"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        },
+        {
+          "rule_id": "r_s5_max_retry_abort",
+          "priority": 99,
+          "when": {
+            "retry_count_gte": 2
+          },
+          "action_sequence": [
+            {
+              "primitive": "SAFE_ABORT",
+              "args": {
+                "reason": "max_retry_exceeded"
+              }
+            }
+          ],
+          "handoff_mode": "hard_cut"
+        }
+      ]
+    }
+  ],
+  "calibrated_on_seeds_sha256": null,
+  "agentchord_audit": {
+    "composer": {
+      "compiler_model": "gemini-4-neon",
+      "thinking_level": "MEDIUM",
+      "allow_model_fallback": false,
+      "api_calls": 1,
+      "wall_ms": 17083.72,
+      "compiled_at_utc": "2026-12-26T13:55:32.906148+00:00",
+      "usage_metadata": {
+        "promptTokenCount": 1337,
+        "candidatesTokenCount": 990,
+        "totalTokenCount": 3089,
+        "trafficType": "ON_DEMAND",
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 273
+          },
+          {
+            "modality": "IMAGE",
+            "tokenCount": 1064
+          }
+        ],
+        "candidatesTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 990
+          }
+        ],
+        "thoughtsTokenCount": 762
+      }
+    },
+    "arranger": {
+      "compiler_model": "gemini-4-neon",
+      "thinking_level": "MEDIUM",
+      "allow_model_fallback": false,
+      "api_calls": 1,
+      "wall_ms": 26631.78,
+      "compiled_at_utc": "2026-12-26T13:55:59.553455+00:00",
+      "usage_metadata": {
+        "promptTokenCount": 2581,
+        "candidatesTokenCount": 1429,
+        "totalTokenCount": 5734,
+        "trafficType": "ON_DEMAND",
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 1517
+          },
+          {
+            "modality": "IMAGE",
+            "tokenCount": 1064
+          }
+        ],
+        "candidatesTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 1429
+          }
+        ],
+        "thoughtsTokenCount": 1724
+      }
+    },
+    "conductor": {
+      "compiler_model": "gemini-4-neon",
+      "thinking_level": "MEDIUM",
+      "allow_model_fallback": false,
+      "api_calls": 1,
+      "wall_ms": 65799.01,
+      "compiled_at_utc": "2026-12-26T13:57:05.368304+00:00",
+      "usage_metadata": {
+        "promptTokenCount": 5479,
+        "candidatesTokenCount": 4442,
+        "totalTokenCount": 13552,
+        "trafficType": "ON_DEMAND",
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 4415
+          },
+          {
+            "modality": "IMAGE",
+            "tokenCount": 1064
+          }
+        ],
+        "candidatesTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 4442
+          }
+        ],
+        "thoughtsTokenCount": 3631
+      }
+    },
+    "blind_compile_only": true
+  }
+}

@@ -1,0 +1,38 @@
+﻿--- /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/scripts/diag_3d_grounding.py	2026-12-26 01:38:48.000000000 +0800
++++ /home/yangxi/bi_tobotwin/recovery_mvp/scripts/diag_3d_grounding.py	2026-12-26 01:55:57.592610372 +0800
+@@ -132,10 +132,23 @@
+     env = CleanObsWrapper(robotwin_root=args.robotwin_root, task_name=args.task, env_mode=args.env_mode)
+     hooks = env.get_privileged_eval_hooks()
+     samples: list[dict[str, Any]] = []
++    skipped_unstable_seeds: list[dict[str, Any]] = []
++    target_n = int(args.num_images)
++    max_scan = max(target_n * 5, 100)
+     try:
+-        for i in range(int(args.num_images)):
+-            seed = int(args.seed_start) + i
+-            obs = env.reset(seed=seed)
++        for offset in range(max_scan):
++            if len(samples) >= target_n:
++                break
++            seed = int(args.seed_start) + offset
++            try:
++                obs = env.reset(seed=seed)
++            except Exception as exc:
++                if type(exc).__name__ == "UnStableError":
++                    skipped_unstable_seeds.append({"seed": seed, "reason": str(exc)})
++                    print(f"[diag_3d_grounding] skip unstable scene seed={seed}: {exc}", file=sys.stderr)
++                    env.close()
++                    continue
++                raise
+             gt_objs = hooks.list_dynamic_objects_gt()
+             if not gt_objs:
+                 continue
+@@ -168,6 +181,8 @@
+         env.close()
+ 
+     report = evaluate_grounding_samples(samples, max_allowed_error_m=args.max_error_m)
++    report["used_seeds"] = [int(s["seed"]) for s in samples]
++    report["skipped_unstable_seeds"] = skipped_unstable_seeds
+     print(json.dumps(report, indent=2, ensure_ascii=False))
+     if args.out_json:
+         out_p = Path(args.out_json)

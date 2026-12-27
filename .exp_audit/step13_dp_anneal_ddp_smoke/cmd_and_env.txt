@@ -1,0 +1,22 @@
+﻿=== 200.ckpt SHA256 ===
+520c02c33609401025fc8d1d6ed33e0ff4ceb43536a679d93437ac9b039f8c70  /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt
+=== DIFF recovery_mvp vs orig ===
+Files /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/configs/constants.yaml and /home/yangxi/bi_tobotwin/recovery_mvp/configs/constants.yaml differ
+Files /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/scripts/diag_3d_grounding.py and /home/yangxi/bi_tobotwin/recovery_mvp/scripts/diag_3d_grounding.py differ
+Files /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/system1/frozen_dp_runner.py and /home/yangxi/bi_tobotwin/recovery_mvp/system1/frozen_dp_runner.py differ
+Files /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/system2/qwen3b_client.py and /home/yangxi/bi_tobotwin/recovery_mvp/system2/qwen3b_client.py differ
+Files /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/system3/agentchord_adapted.py and /home/yangxi/bi_tobotwin/recovery_mvp/system3/agentchord_adapted.py differ
+Files /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/system3/compiler_neon.py and /home/yangxi/bi_tobotwin/recovery_mvp/system3/compiler_neon.py differ
+Files /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/tests/test_mvp_full_pipeline.py and /home/yangxi/bi_tobotwin/recovery_mvp/tests/test_mvp_full_pipeline.py differ
+=== GPU ===
+0, 17, 48503, 0
+1, 18, 48502, 0
+=== PROCS ===
+=== TMUX ===
+no server running on /tmp/tmux-1008/default
+=== HOME SIZE ===
+2.9M	/home/yangxi/bi_tobotwin
+=== SMOKE CKPT ===
+total 2.2G
+-rw-rw----+ 1 yangxi yangxi 2.2G Dec 26 13:40 2.ckpt
+-rw-rw----+ 1 yangxi yangxi 1.2K Dec 26 13:40 metrics.jsonl

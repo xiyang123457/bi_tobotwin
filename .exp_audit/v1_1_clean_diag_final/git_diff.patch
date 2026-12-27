@@ -1,0 +1,2878 @@
+diff --git a/README.md b/README.md
+index b24f388..d3101c3 100644
+--- a/README.md
++++ b/README.md
+@@ -1,7 +1,8 @@
+ # bi_tobotwin：面向黑盒冻结双臂扩散策略的恢复编译框架（IROS 2027 MVP）
+ 
+-> **当前有效规范**：[docs/mvp_implementation_plan.md](docs/mvp_implementation_plan.md)
+-> **进度与排坑记录**：[docs/experiment_progress_and_pitfalls.md](docs/experiment_progress_and_pitfalls.md)
++> **AI / 新对话快速接管入口**：请按顺序阅读 [AGENTS.md](AGENTS.md) → [EXP_LEDGER.md](EXP_LEDGER.md) → [EXP_PLAN.md](EXP_PLAN.md) → [PITFALLS.md](PITFALLS.md)
++> **完整实施计划书**：[docs/mvp_implementation_plan.md](docs/mvp_implementation_plan.md)
++> **历史 v2.0 复盘**：[docs/experiment_progress_and_pitfalls.md](docs/experiment_progress_and_pitfalls.md)
+ 
+ ## 仓库目录总览
+ 
+diff --git a/deploy/server04/train_base_dp_3cam.sh b/deploy/server04/train_base_dp_3cam.sh
+index 73a1a6f..d2b9d34 100644
+--- a/deploy/server04/train_base_dp_3cam.sh
++++ b/deploy/server04/train_base_dp_3cam.sh
+@@ -1,14 +1,14 @@
+ #!/usr/bin/env bash
+-# Step 1.3：在服务器 04 上采集 demo_clean (100 条 RGB-D) 并训练官方三路相机 + EMA 冻结 DP 底座
++# Step 1.3：在服务器 04 上采集 demo_clean (默认 100 条 RGB-D) 并训练官方三路相机 + EMA 冻结 DP 底座
+ # 严格遵守：
+-#   1. 启动前强制检查 GPU 0 / 1 空闲显存 >= 16 GB，不足直接拒绝启动；
++#   1. 启动前强制检查 GPU 0 / 1 空闲显存 >= MIN_FREE_VRAM_GB (默认 24.0 GB)，不足直接拒绝启动；
+ #   2. 所有演示数据、zarr 与权重全部写入 /mnt/sda/students/yangxi（严禁写系统盘）；
+ #   3. 开启三路相机 (head_cam + left_cam + right_cam) + 14D agent_pos + EMA + horizon=16 / n_action_steps=8 / n_obs_steps=2；
+-#   4. 禁用 wandb 在线阻塞，batch_size=32 控制显存稳在 <= 15 GB。
++#   4. 使用 XPolicyLab 官方 HDF5/图像解码接口打包 Zarr，禁用 wandb 在线阻塞，打印并验证峰值显存与 EMA checkpoint。
+ #
+ # 用法（建议在 tmux 中运行）：
+-#   bash deploy/server04/train_base_dp_3cam.sh handover_block collect
+-#   bash deploy/server04/train_base_dp_3cam.sh handover_block train
++#   CUDA_VISIBLE_DEVICES=0 bash deploy/server04/train_base_dp_3cam.sh handover_block collect
++#   CUDA_VISIBLE_DEVICES=0 bash deploy/server04/train_base_dp_3cam.sh handover_block train
+ set -euo pipefail
+ 
+ TASK_NAME="${1:-handover_block}"
+@@ -17,20 +17,53 @@ NUM_DEMOS="${NUM_DEMOS:-100}"
+ EPOCHS="${EPOCHS:-800}"
+ BATCH_SIZE="${BATCH_SIZE:-32}"
+ SEED="${SEED:-42}"
++MIN_FREE_VRAM_GB="${MIN_FREE_VRAM_GB:-24.0}"
++CHECKPOINT_EVERY="${CHECKPOINT_EVERY:-200}"
++CFG_NAME="${CFG_NAME:-demo_clean_mvp_${NUM_DEMOS}}"
+ 
+ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ # shellcheck disable=SC1091
+ source "${SCRIPT_DIR}/env_server04.sh"
+ activate_server04_env
+ 
+-# 硬显存门控：采集/训练均需检查 GPU 0/1 空闲显存 >= 16 GB
+-pick_safe_gpu 16.0
++# 硬显存门控：仅允许 GPU 0 / 1，空闲显存必须 >= MIN_FREE_VRAM_GB（默认 24.0 GB）
++check_or_pick_gpu() {
++  local min_gb="$1"
++  if [[ -n "${CUDA_VISIBLE_DEVICES:-}" ]]; then
++    if [[ "${CUDA_VISIBLE_DEVICES}" != "0" && "${CUDA_VISIBLE_DEVICES}" != "1" ]]; then
++      echo "[GPU_GUARD_BLOCKED] 服务器 04 仅允许使用 GPU 0 或 1，当前 CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES}" >&2
++      return 1
++    fi
++    local req_mb free_mb used_mb total_mb name
++    req_mb=$(awk -v g="${min_gb}" 'BEGIN { printf "%d", g * 1024 }')
++    IFS=',' read -r name used_mb free_mb total_mb < <(
++      nvidia-smi -i "${CUDA_VISIBLE_DEVICES}" --query-gpu=name,memory.used,memory.free,memory.total --format=csv,noheader,nounits
++    )
++    name="$(echo "${name}" | xargs)"
++    used_mb="$(echo "${used_mb}" | xargs)"
++    free_mb="$(echo "${free_mb}" | xargs)"
++    total_mb="$(echo "${total_mb}" | xargs)"
++    echo "[gpu_guard] 检验指定卡 GPU ${CUDA_VISIBLE_DEVICES} (${name}): used=${used_mb} MiB, free=${free_mb} MiB, total=${total_mb} MiB (要求 >= ${min_gb} GB / ${req_mb} MiB)"
++    if (( free_mb < req_mb )); then
++      echo "[GPU_GUARD_BLOCKED] 指定卡 GPU ${CUDA_VISIBLE_DEVICES} 空闲显存 ${free_mb} MiB < ${req_mb} MiB，拒绝启动！" >&2
++      return 1
++    fi
++    export CUDA_VISIBLE_DEVICES
++    echo "[gpu_guard] 已通过指定卡门控: CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES}"
++  else
++    pick_safe_gpu "${min_gb}"
++  fi
++}
++
++check_or_pick_gpu "${MIN_FREE_VRAM_GB}"
++
++ZARR_PATH="${ZARR_PATH:-${DATASET_DIR}/zarr/${TASK_NAME}_${CFG_NAME}_3cam.zarr}"
++OUT_DIR="${OUT_DIR:-${CKPT_DIR}/dp_3cam_${TASK_NAME}_seed${SEED}}"
+ 
+ collect_demos() {
+-  echo "=== [Step 1.3a] 采集 ${TASK_NAME} ${NUM_DEMOS} 条 demo_clean (三路相机 + Depth) ==="
++  echo "=== [Step 1.3a] 采集 ${TASK_NAME} ${NUM_DEMOS} 条 ${CFG_NAME} (三路相机 RGB + Depth + 14D qpos) ==="
+   cd "${ROBOTWIN_ROOT}"
+-  local cfg_name="demo_clean_mvp_${NUM_DEMOS}"
+-  local cfg_path="${ROBOTWIN_ROOT}/env_cfg/task_config/${cfg_name}.yml"
++  local cfg_path="${ROBOTWIN_ROOT}/env_cfg/task_config/${CFG_NAME}.yml"
+   cp "${ROBOTWIN_ROOT}/env_cfg/task_config/demo_clean.yml" "${cfg_path}"
+   python - "${cfg_path}" "${NUM_DEMOS}" "${DATASET_DIR}/robotwin_raw" <<'PY'
+ import sys, yaml
+@@ -49,76 +82,73 @@ with open(p, "w", encoding="utf-8") as f:
+     yaml.safe_dump(cfg, f, sort_keys=False)
+ PY
+ 
+-  PYTHONWARNINGS=ignore::UserWarning python scripts/collect_data.py "${TASK_NAME}" "${cfg_name}"
+-  echo "[OK] 演示采集完成: ${DATASET_DIR}/robotwin_raw/${cfg_name}/${TASK_NAME}"
++  PYTHONWARNINGS=ignore::UserWarning python scripts/collect_data.py "${TASK_NAME}" "${CFG_NAME}"
++  rm -rf "${DATASET_DIR}/robotwin_raw/${CFG_NAME}/${TASK_NAME}"/*/.cache
++  echo "[OK] 演示采集完成: ${DATASET_DIR}/robotwin_raw/${CFG_NAME}/${TASK_NAME}"
+ }
+ 
+ train_dp() {
+-  echo "=== [Step 1.3b] 处理 Zarr 并训练三路相机 + EMA DP (${TASK_NAME}, epochs=${EPOCHS}, bs=${BATCH_SIZE}) ==="
++  echo "=== [Step 1.3b] 处理 Zarr 并训练三路相机 + EMA DP (${TASK_NAME}, cfg=${CFG_NAME}, epochs=${EPOCHS}, bs=${BATCH_SIZE}, ckpt_every=${CHECKPOINT_EVERY}) ==="
+   local dp_root="${ROBOTWIN_ROOT}/XPolicyLab/policy/DP"
+-  local cfg_name="demo_clean_mvp_${NUM_DEMOS}"
+-  local raw_dir="${DATASET_DIR}/robotwin_raw/${cfg_name}/${TASK_NAME}/aloha_agilex"
+-  local zarr_path="${DATASET_DIR}/zarr/${TASK_NAME}_${cfg_name}_3cam.zarr"
+-  local out_dir="${CKPT_DIR}/dp_3cam_${TASK_NAME}_seed${SEED}"
+-  mkdir -p "${DATASET_DIR}/zarr" "${out_dir}"
+-
+-  if [[ ! -d "${zarr_path}" ]]; then
+-    echo "[zarr] 从 ${raw_dir} 打包三路相机 Zarr -> ${zarr_path}..."
+-    python - "${raw_dir}" "${zarr_path}" "${NUM_DEMOS}" <<'PY'
++  local raw_dir="${DATASET_DIR}/robotwin_raw/${CFG_NAME}/${TASK_NAME}/aloha_agilex"
++  mkdir -p "$(dirname "${ZARR_PATH}")" "${OUT_DIR}"
++
++  if [[ ! -d "${ZARR_PATH}" ]]; then
++    echo "[zarr] 从 ${raw_dir} 打包三路相机 Zarr -> ${ZARR_PATH}..."
++    python - "${raw_dir}" "${ZARR_PATH}" "${NUM_DEMOS}" "${ROBOTWIN_ROOT}" <<'PY'
+ import glob, os, shutil, sys
+-import cv2, h5py, numpy as np, zarr
++import cv2, numpy as np, zarr
++
++raw_dir, zarr_path, max_eps, robotwin_root = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
++sys.path.insert(0, robotwin_root)
++from XPolicyLab.utils.load_file import load_hdf5
++from XPolicyLab.utils.process_data import (
++    decode_image_bit,
++    get_robot_action_dim_info,
++    pack_robot_state,
++)
+ 
+-raw_dir, zarr_path, max_eps = sys.argv[1], sys.argv[2], int(sys.argv[3])
+ files = sorted(glob.glob(os.path.join(raw_dir, "data", "episode_*.hdf5")))[:max_eps]
+ assert files, f"未在 {raw_dir}/data 找到 episode_*.hdf5"
++assert len(files) >= max_eps, f"要求 {max_eps} 条 hdf5，仅找到 {len(files)} 条"
+ 
+-def decode_img(raw):
+-    if isinstance(raw, (bytes, bytearray, np.bytes_)):
+-        arr = np.frombuffer(raw, dtype=np.uint8)
+-        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+-    else:
+-        arr = np.asarray(raw)
+-        if arr.ndim == 1:
+-            bgr = cv2.imdecode(arr.astype(np.uint8), cv2.IMREAD_COLOR)
+-            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+-        else:
+-            rgb = arr
+-    return cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
+-
++robot_action_dim_info = get_robot_action_dim_info("aloha_agilex")
+ heads, lefts, rights, states, actions, ends = [], [], [], [], [], []
+ total = 0
++
+ for idx, fp in enumerate(files):
+-    with h5py.File(fp, "r") as f:
+-        # 兼容 RoboTwin 2.0 / XPolicyLab hdf5 键结构
+-        if "joint_action" in f and "vector" in f["joint_action"]:
+-            q = np.asarray(f["joint_action"]["vector"], dtype=np.float32)
+-            st, act = q, q
+-        elif "state" in f and "action" in f:
+-            st = np.asarray(f["state"], dtype=np.float32)
+-            act = np.asarray(f["action"], dtype=np.float32)
+-        else:
+-            raise KeyError(f"无法识别 hdf5 关节键: {list(f.keys())}")
+-
+-        if "observation" in f:
+-            h_ds = f["observation"]["head_camera"]["rgb"]
+-            l_ds = f["observation"]["left_camera"]["rgb"]
+-            r_ds = f["observation"]["right_camera"]["rgb"]
+-        else:
+-            h_ds = f["vision"]["cam_head"]["colors"]
+-            l_ds = f["vision"]["cam_left_wrist"]["colors"]
+-            r_ds = f["vision"]["cam_right_wrist"]["colors"]
+-
+-        n = len(st)
+-        for j in range(n):
+-            heads.append(decode_img(h_ds[j]))
+-            lefts.append(decode_img(l_ds[j]))
+-            rights.append(decode_img(r_ds[j]))
+-            states.append(st[j])
+-            actions.append(act[j])
+-        total += n
+-        ends.append(total)
+-    print(f"[zarr] processed {idx + 1}/{len(files)} episodes (frames={total})", flush=True)
++    data = load_hdf5(fp)
++    st = pack_robot_state(
++        data, "joint", robot_action_dim_info, source_type="dataset", state_type="state"
++    ).astype(np.float32)
++    act = pack_robot_state(
++        data, "joint", robot_action_dim_info, source_type="dataset", state_type="action"
++    ).astype(np.float32)
++    assert st.shape == act.shape and st.ndim == 2 and st.shape[1] == 14, (
++        f"Unexpected state/action shape in {fp}: state={st.shape}, action={act.shape}"
++    )
++
++    h_bits = data["vision"]["cam_head"]["colors"]
++    l_bits = data["vision"]["cam_left_wrist"]["colors"]
++    r_bits = data["vision"]["cam_right_wrist"]["colors"]
++    n = st.shape[0]
++    assert len(h_bits) == n and len(l_bits) == n and len(r_bits) == n, (
++        f"Frame mismatch in {fp}: state={n}, head={len(h_bits)}, left={len(l_bits)}, right={len(r_bits)}"
++    )
++
++    for j in range(n):
++        for bit_buf, bucket in ((h_bits[j], heads), (l_bits[j], lefts), (r_bits[j], rights)):
++            img = decode_image_bit(bit_buf)
++            assert img.ndim == 3 and img.shape[-1] == 3, f"Expected HxWx3 RGB, got {img.shape}"
++            img = cv2.resize(img, (320, 240), interpolation=cv2.INTER_AREA)
++            assert img.shape == (240, 320, 3)
++            bucket.append(img)
++        states.append(st[j])
++        actions.append(act[j])
++
++    total += n
++    ends.append(total)
++    print(f"[zarr] processed {idx + 1}/{len(files)} episodes ({os.path.basename(fp)}, frames={n}, total={total})", flush=True)
+ 
+ if os.path.exists(zarr_path):
+     shutil.rmtree(zarr_path)
+@@ -136,7 +166,20 @@ act_arr = np.asarray(actions, dtype=np.float32)
+ g_data.create_dataset("state", data=st_arr, chunks=(100, st_arr.shape[1]), dtype="float32", overwrite=True, compressor=comp)
+ g_data.create_dataset("action", data=act_arr, chunks=(100, act_arr.shape[1]), dtype="float32", overwrite=True, compressor=comp)
+ g_meta.create_dataset("episode_ends", data=np.asarray(ends, dtype=np.int64), dtype="int64", overwrite=True, compressor=comp)
+-print(f"[zarr] 完成: {zarr_path}, frames={total}, dim={act_arr.shape[1]}")
++
++# 落盘后只读校验
++vroot = zarr.open(zarr_path, mode="r")
++print(f"[zarr][verify] path={zarr_path}")
++for k in sorted(vroot["data"].keys()):
++    ds = vroot["data"][k]
++    print(f"  data/{k}: shape={ds.shape}, dtype={ds.dtype}")
++print(f"  meta/episode_ends: {vroot['meta']['episode_ends'][:].tolist()}")
++for cam in ("head_camera", "left_camera", "right_camera"):
++    assert cam in vroot["data"], f"Missing camera {cam}"
++    assert vroot["data"][cam].shape == (total, 3, 240, 320), f"Bad shape for {cam}: {vroot['data'][cam].shape}"
++assert vroot["data"]["state"].shape == (total, 14) and np.isfinite(vroot["data"]["state"][:]).all()
++assert vroot["data"]["action"].shape == (total, 14) and np.isfinite(vroot["data"]["action"][:]).all()
++print(f"[zarr][OK] verified frames={total}, dim={act_arr.shape[1]}, episodes={len(ends)}", flush=True)
+ PY
+   fi
+ 
+@@ -154,16 +197,56 @@ PY
+     "+task.shape_meta.obs.right_cam.type=rgb" \
+     "+task.shape_meta.obs.agent_pos.shape=[14]" \
+     "+task.shape_meta.obs.agent_pos.type=low_dim" \
+-    task.dataset.zarr_path="${zarr_path}" \
++    task.dataset.zarr_path="${ZARR_PATH}" \
+     dataloader.batch_size="${BATCH_SIZE}" \
+     val_dataloader.batch_size="${BATCH_SIZE}" \
+     training.use_ema=True \
+     training.num_epochs="${EPOCHS}" \
+-    training.checkpoint_every=200 \
++    training.checkpoint_every="${CHECKPOINT_EVERY}" \
+     training.seed="${SEED}" \
+     training.device="cuda:0" \
+     logging.mode=disabled \
+-    hydra.run.dir="${out_dir}"
++    hydra.run.dir="${OUT_DIR}"
++
++  # 验证 EMA checkpoint 确实落盘且可读，并在 OUT_DIR 建立软链
++  local zarr_stem ckpt_dir expected_ckpt
++  zarr_stem="$(basename "${ZARR_PATH}" .zarr)"
++  ckpt_dir="${dp_root}/checkpoints/${zarr_stem}-${SEED}"
++  expected_ckpt="${ckpt_dir}/${EPOCHS}.ckpt"
++  python - "${ckpt_dir}" "${expected_ckpt}" "${OUT_DIR}" <<'PY'
++import glob, os, sys, dill, torch
++
++ckpt_dir, expected_ckpt, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
++ckpt_path = expected_ckpt if os.path.isfile(expected_ckpt) else None
++if ckpt_path is None:
++    cands = sorted(glob.glob(os.path.join(ckpt_dir, "*.ckpt")))
++    assert cands, f"未在 {ckpt_dir} 找到任何 .ckpt 文件"
++    ckpt_path = cands[-1]
++
++with open(ckpt_path, "rb") as f:
++    payload = torch.load(f, map_location="cpu", pickle_module=dill)
++
++cfg = payload["cfg"]
++sd_keys = sorted(payload["state_dicts"].keys())
++assert "ema_model" in payload["state_dicts"], f"Checkpoint 缺少 ema_model! keys={sd_keys}"
++assert bool(cfg.training.use_ema) is True, "cfg.training.use_ema != True"
++obs_keys = sorted(cfg.task.shape_meta.obs.keys())
++assert obs_keys == ["agent_pos", "head_cam", "left_cam", "right_cam"], f"Unexpected obs_keys={obs_keys}"
++assert int(cfg.horizon) == 16 and int(cfg.n_obs_steps) == 2 and int(cfg.n_action_steps) == 8
++
++size_mb = os.path.getsize(ckpt_path) / (1024 ** 2)
++link_path = os.path.join(out_dir, "latest_ema.ckpt")
++if os.path.lexists(link_path):
++    os.unlink(link_path)
++os.symlink(ckpt_path, link_path)
++print(
++    f"[DP][ckpt_verify][OK] path={ckpt_path} ({size_mb:.1f} MB), "
++    f"state_dicts={sd_keys}, obs_keys={obs_keys}, "
++    f"horizon={cfg.horizon}, n_obs_steps={cfg.n_obs_steps}, n_action_steps={cfg.n_action_steps}, "
++    f"symlink={link_path}",
++    flush=True,
++)
++PY
+ }
+ 
+ case "${MODE}" in
+diff --git a/recovery_mvp/configs/constants.yaml b/recovery_mvp/configs/constants.yaml
+index f863f25..6010c6d 100644
+--- a/recovery_mvp/configs/constants.yaml
++++ b/recovery_mvp/configs/constants.yaml
+@@ -2,7 +2,7 @@
+ # Recovery MVP Global Constants (LOCKED — aligned with mvp_spec_for_ai.md)
+ # ==============================================================================
+ schema_version: "1.0"
+-mvp_version: "v1.0"
++mvp_version: "v1.1"
+ target_venue: "IROS_2027"
+ platform: "RoboTwin2.0_SAPIEN_AlohaAgileX_14D"
+ 
+@@ -54,7 +54,7 @@ system1:
+     - "inpainting"
+   inpainting:
+     k_prefix: 4
+-    soft_mask_weights: [1.0, 1.0, 0.85, 0.65]
++    soft_mask_weights: [1.0, 0.75, 0.50, 0.25]
+   ik_safety_gate:
+     pos_err_max_m: 0.008
+     rot_err_max_rad: 0.08
+@@ -82,19 +82,24 @@ system2:
+     - "right_wrist"
+   latency_target_ms: 100.0
+   kv_cache_reuse: true
+-  grounding_2d_max_new_tokens: 8
++  grounding_2d_max_new_tokens: 32
+   grounding_3d:
+     patch_size_px: 5
+     depth_min_m: 0.05
+     depth_max_m: 3.0
+     max_allowed_error_m: 0.025
+   anomaly_detector:
+-    w_stall_steps: 15
++    w_stall_steps: 35
+     stall_qpos_inf_rad: 0.015
+-    empty_grasp_streak_steps: 5
++    empty_grasp_streak_steps: 9
+     d_empty_default_m: 0.005
+     slip_drop_window_steps: 10
+     slip_drop_delta_m: 0.008
++    steady_hold_min_steps: 6
++    steady_hold_max_delta_m: 0.002
++    steady_hold_max_ratio: 0.85
++    arm_active_disp_rad: 0.04
++    arm_active_window_steps: 15
+     k_var_chunks: 4
+     n_var_samples: 4
+     var_demo_quantile: 0.95
+@@ -104,7 +109,7 @@ system2:
+ 
+ # System 3: 云端离线策略接地编译与校准（零权重训练）
+ system3:
+-  compiler_model: "gemini-4-neon-medium"
++  compiler_model: "gemini-4-neon"
+   thinking_level: "MEDIUM"
+   allow_model_fallback: false
+   max_retries: 5
+diff --git a/recovery_mvp/scripts/diag_3d_grounding.py b/recovery_mvp/scripts/diag_3d_grounding.py
+index c84885e..c161d8c 100644
+--- a/recovery_mvp/scripts/diag_3d_grounding.py
++++ b/recovery_mvp/scripts/diag_3d_grounding.py
+@@ -4,12 +4,14 @@
+ 红线约束（mvp_spec_for_ai.md 2.1 & 3.4 节）：
+ 1. 本脚本为 Guard 1 显式允许的离线诊断脚本，仅在独立校准图上核验反投影 3D 误差与相机坐标系约定；
+ 2. 验收门禁：20 张校准图平均 3D 位置 L2 误差 < 0.025 m（2.5 cm），否则返回非零退出码阻止进入正式实验；
+-3. 支持 --use_vlm（端到端 Qwen2.5-VL-3B 2D 定位 + Depth 反投影）与 --oracle_2d_projection（仅校验深度与外参坐标系符号约定）。
++3. 支持 --use_vlm（端到端 Qwen2.5-VL-3B 2D 定位 + Depth 反投影）与默认纯几何表面反投影校验（校验深度与内外参符号约定）。
+ """
+ from __future__ import annotations
+ 
+ import argparse
++from collections import Counter
+ import json
++import re
+ import sys
+ from pathlib import Path
+ from typing import Any, Sequence
+@@ -22,6 +24,7 @@ if str(REPO_ROOT) not in sys.path:
+ 
+ from recovery_mvp.env_wrapper.clean_obs_wrapper import CleanObsWrapper
+ from recovery_mvp.env_wrapper.grounding_3d import (
++    estimate_table_z_from_depth,
+     project_world_to_pixel_cv,
+     unproject_2d_to_3d,
+     unproject_bbox_to_3d,
+@@ -29,6 +32,224 @@ from recovery_mvp.env_wrapper.grounding_3d import (
+ )
+ from recovery_mvp.vram_guard import GPUGuardError, enforce_gpu_preflight
+ 
++_CLUTTER_NAME_RE = re.compile(r"^\d{3}_")
++_IGNORED_BG_TOKENS = ("ground", "table", "wall", "desk", "floor", "room")
++
++
++def _quat_wxyz_to_rotmat(quat_wxyz: np.ndarray) -> np.ndarray:
++    q = np.asarray(quat_wxyz, dtype=np.float64).reshape(4)
++    n = float(np.linalg.norm(q))
++    if n < 1e-12:
++        return np.eye(3, dtype=np.float64)
++    w, x, y, z = q / n
++    return np.array(
++        [
++            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
++            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
++            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
++        ],
++        dtype=np.float64,
++    )
++
++
++def _pose_to_mat44(pose: Any) -> np.ndarray:
++    if hasattr(pose, "to_transformation_matrix"):
++        return np.asarray(pose.to_transformation_matrix(), dtype=np.float64).reshape(4, 4)
++    mat = np.eye(4, dtype=np.float64)
++    mat[:3, :3] = _quat_wxyz_to_rotmat(np.asarray(pose.q, dtype=np.float64))
++    mat[:3, 3] = np.asarray(pose.p, dtype=np.float64).reshape(3)
++    return mat
++
++
++def _is_clutter_name(name: str) -> bool:
++    return bool(_CLUTTER_NAME_RE.match((name or "").strip()))
++
++
++def _collect_candidate_targets(env: CleanObsWrapper, hooks: Any) -> list[dict[str, Any]]:
++    """收集场景中可供几何反投影校验的候选目标，区分任务核心对象与背景随机杂物。"""
++    candidates_by_name: dict[str, dict[str, Any]] = {}
++    ordered_names: list[str] = []
++
++    raw_env = getattr(env, "_env", None)
++    robot_links: set[str] = set()
++    if raw_env is not None:
++        robot = getattr(raw_env, "robot", None)
++        if robot is not None:
++            for attr in ("left_entity", "right_entity"):
++                ent = getattr(robot, attr, None)
++                if ent is not None:
++                    robot_links.add(ent.get_name() or "")
++                    for lk in ent.get_links():
++                        robot_links.add(lk.get_name() or "")
++
++        # 1) 优先收集任务类实例直接挂载的核心目标对象（如 box / target_box 等）
++        for attr_name, val in vars(raw_env).items():
++            if attr_name.startswith("_") or val is None:
++                continue
++            if not (hasattr(val, "get_pose") and hasattr(val, "get_name")):
++                continue
++            name = (val.get_name() or attr_name or "").strip()
++            if not name or name in robot_links:
++                continue
++            if any(tok in name.lower() for tok in _IGNORED_BG_TOKENS):
++                continue
++            if _is_clutter_name(name):
++                continue
++            pose = val.get_pose()
++            pos = np.asarray(pose.p, dtype=np.float64).reshape(3)
++            quat = np.asarray(pose.q, dtype=np.float64).reshape(4)
++            if name not in candidates_by_name:
++                candidates_by_name[name] = {
++                    "name": name,
++                    "actor": val,
++                    "pos_xyz": pos,
++                    "quat_wxyz": quat,
++                    "is_task_attr": True,
++                    "is_core": True,
++                }
++                ordered_names.append(name)
++
++    # 2) 合并 hooks.list_dynamic_objects_gt() 中的全部动态对象
++    for item in hooks.list_dynamic_objects_gt():
++        name = str(item["name"])
++        if name in candidates_by_name:
++            continue
++        candidates_by_name[name] = {
++            "name": name,
++            "actor": item["actor"],
++            "pos_xyz": np.asarray(item["pos_xyz"], dtype=np.float64).reshape(3),
++            "quat_wxyz": np.asarray(item["quat_wxyz"], dtype=np.float64).reshape(4),
++            "is_task_attr": False,
++            "is_core": not _is_clutter_name(name),
++        }
++        ordered_names.append(name)
++
++    out = [candidates_by_name[n] for n in ordered_names]
++    # 优先级：任务显式核心属性 > 其他非杂物核心动态对象 > 随机杂物
++    out.sort(key=lambda c: (0 if c["is_task_attr"] else (1 if c["is_core"] else 2), c["name"]))
++    return out
++
++
++def _resolve_visible_surface_reference(
++    candidate: dict[str, Any],
++    K: np.ndarray,
++    E_cv: np.ndarray,
++    *,
++    img_w: int,
++    img_h: int,
++    margin_px: float = 4.0,
++) -> dict[str, Any] | None:
++    """仅利用物体自身几何碰撞盒与相机外参计算面向主相机且在有效视野内的表面参考点（零深度偷看）。"""
++    actor = candidate["actor"]
++    ent = getattr(actor, "actor", actor)
++    T_wo = _pose_to_mat44(ent.get_pose()) if hasattr(ent, "get_pose") else np.eye(4, dtype=np.float64)
++    if not hasattr(ent, "get_pose"):
++        T_wo[:3, :3] = _quat_wxyz_to_rotmat(candidate["quat_wxyz"])
++        T_wo[:3, 3] = candidate["pos_xyz"]
++
++    T_cw = np.eye(4, dtype=np.float64)
++    e_arr = np.asarray(E_cv, dtype=np.float64)
++    if e_arr.shape == (4, 4):
++        T_cw = e_arr
++    else:
++        T_cw[:3, :] = e_arr
++    cam_pos_w = np.linalg.inv(T_cw)[:3, 3]
++
++    # 查找 PhysxCollisionShapeBox，枚举 6 个面，选择面向相机且位于安全像素视野内的表面中心
++    box_faces: list[tuple[int, float, np.ndarray, tuple[float, float], str]] = []
++    if hasattr(ent, "get_components"):
++        for comp in ent.get_components():
++            if not hasattr(comp, "get_collision_shapes"):
++                continue
++            for shape in comp.get_collision_shapes():
++                if not hasattr(shape, "get_half_size"):
++                    continue
++                hx, hy, hz = [float(x) for x in shape.get_half_size()]
++                T_ls = _pose_to_mat44(shape.get_local_pose()) if hasattr(shape, "get_local_pose") else np.eye(4)
++                T_ws = T_wo @ T_ls
++                R_ws = T_ws[:3, :3]
++                t_ws = T_ws[:3, 3]
++
++                local_faces = [
++                    (np.array([0.0, 0.0, hz]), np.array([0.0, 0.0, 1.0])),
++                    (np.array([0.0, 0.0, -hz]), np.array([0.0, 0.0, -1.0])),
++                    (np.array([hx, 0.0, 0.0]), np.array([1.0, 0.0, 0.0])),
++                    (np.array([-hx, 0.0, 0.0]), np.array([-1.0, 0.0, 0.0])),
++                    (np.array([0.0, hy, 0.0]), np.array([0.0, 1.0, 0.0])),
++                    (np.array([0.0, -hy, 0.0]), np.array([0.0, -1.0, 0.0])),
++                ]
++                for p_loc, n_loc in local_faces:
++                    p_w = R_ws @ p_loc + t_ws
++                    n_w = R_ws @ n_loc
++                    n_norm = float(np.linalg.norm(n_w))
++                    if n_norm < 1e-9:
++                        continue
++                    n_w = n_w / n_norm
++                    # 排除朝下底面
++                    if n_w[2] < -0.5:
++                        continue
++                    v_to_cam = cam_pos_w - p_w
++                    dist = float(np.linalg.norm(v_to_cam))
++                    if dist < 1e-6:
++                        continue
++                    facing = float(np.dot(n_w, v_to_cam / dist))
++                    # 要求面明确朝向相机，避免掠射角导致 5×5 补丁跨边缘
++                    if facing <= 0.25:
++                        continue
++                    try:
++                        u, v, z = project_world_to_pixel_cv(p_w, K, T_cw)
++                    except ValueError:
++                        continue
++                    if z <= 0.05:
++                        continue
++                    if margin_px <= u <= (img_w - 1 - margin_px) and margin_px <= v <= (img_h - 1 - margin_px):
++                        is_top = n_w[2] > 0.7
++                        priority = 0 if is_top else 1
++                        mode = "box_top_surface_center" if is_top else "box_visible_face_center"
++                        box_faces.append((priority, -facing, p_w, (u, v), mode))
++
++    if box_faces:
++        box_faces.sort(key=lambda x: (x[0], x[1]))
++        _, _, p_w, uv, mode = box_faces[0]
++        return {"gt_xyz": p_w, "uv": uv, "ref_mode": mode}
++
++    # 非 box 几何体回退到物体原点并校验是否在主相机有效视野内
++    p_orig = np.asarray(candidate["pos_xyz"], dtype=np.float64).reshape(3)
++    try:
++        u, v, z = project_world_to_pixel_cv(p_orig, K, T_cw)
++    except ValueError:
++        return None
++    if z > 0.05 and margin_px <= u <= (img_w - 1 - margin_px) and margin_px <= v <= (img_h - 1 - margin_px):
++        return {"gt_xyz": p_orig, "uv": (u, v), "ref_mode": "actor_origin"}
++    return None
++
++
++def _select_target_and_reference(
++    candidates: Sequence[dict[str, Any]],
++    K: np.ndarray,
++    E_cv: np.ndarray,
++    *,
++    img_w: int,
++    img_h: int,
++    target_name: str | None = None,
++) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
++    if not candidates:
++        return None, None
++    if target_name is not None:
++        matched = [c for c in candidates if c["name"] == target_name]
++        if not matched:
++            return None, None
++        cand = matched[0]
++        ref = _resolve_visible_surface_reference(cand, K, E_cv, img_w=img_w, img_h=img_h)
++        return cand, ref
++
++    # 默认优先选择在主相机视野内且具备清晰可见表面参考点的任务核心目标
++    for cand in candidates:
++        ref = _resolve_visible_surface_reference(cand, K, E_cv, img_w=img_w, img_h=img_h)
++        if ref is not None:
++            return cand, ref
++    return candidates[0], None
++
+ 
+ def evaluate_grounding_samples(
+     samples: Sequence[dict[str, Any]],
+@@ -87,15 +308,18 @@ def evaluate_grounding_samples(
+     max_gl_cv_diff = float(np.max(gl_cv_diffs_m)) if gl_cv_diffs_m else 0.0
+ 
+     passed = (valid_n == len(samples)) and (valid_n > 0) and (mean_err < float(max_allowed_error_m))
++    mean_rounded = round(mean_err, 5) if np.isfinite(mean_err) else None
+     return {
+         "total_samples": len(samples),
+         "valid_samples": valid_n,
+         "failed_samples": failures,
+-        "mean_error_m": round(mean_err, 5) if np.isfinite(mean_err) else None,
++        "mean_error_m": mean_rounded,
++        "surface_mean_error_m": mean_rounded,
+         "median_error_m": round(median_err, 5) if np.isfinite(median_err) else None,
+         "p95_error_m": round(p95_err, 5) if np.isfinite(p95_err) else None,
+         "max_error_m": round(max_err, 5) if np.isfinite(max_err) else None,
+         "max_cv_vs_gl_diff_m": round(max_gl_cv_diff, 6),
++        "cv_gl_checked_samples": len(gl_cv_diffs_m),
+         "threshold_m": float(max_allowed_error_m),
+         "passed": bool(passed),
+     }
+@@ -108,7 +332,8 @@ def main() -> int:
+     parser.add_argument("--env_mode", type=str, default="demo_randomized", choices=["demo_clean", "demo_randomized"])
+     parser.add_argument("--num_images", type=int, default=20)
+     parser.add_argument("--seed_start", type=int, default=0)
+-    parser.add_argument("--use_vlm", action="store_true", help="使用本地 Qwen2.5-VL-3B 做端到端 2D 定位；默认用 GT 投影点核验深度与外参符号")
++    parser.add_argument("--target_name", type=str, default=None, help="可选指定校验目标 actor 名称（默认自动优先选中视野内任务核心对象）")
++    parser.add_argument("--use_vlm", action="store_true", help="使用本地 Qwen2.5-VL-3B 做端到端 2D 定位；默认用可见表面几何参考点核验深度与外参符号")
+     parser.add_argument("--vlm_model_path", type=str, default="Qwen/Qwen2.5-VL-3B-Instruct")
+     parser.add_argument("--quantization", type=str, default="bnb_nf4", choices=["bnb_nf4", "awq_marlin"])
+     parser.add_argument("--target_desc", type=str, default="target manipulation object")
+@@ -132,42 +357,102 @@ def main() -> int:
+     env = CleanObsWrapper(robotwin_root=args.robotwin_root, task_name=args.task, env_mode=args.env_mode)
+     hooks = env.get_privileged_eval_hooks()
+     samples: list[dict[str, Any]] = []
++    skipped_unstable_seeds: list[dict[str, Any]] = []
++    selected_target_names: list[str] = []
++    surface_reference_modes: list[str] = []
++    target_n = int(args.num_images)
++    max_scan = max(target_n * 5, 100)
+     try:
+-        for i in range(int(args.num_images)):
+-            seed = int(args.seed_start) + i
+-            obs = env.reset(seed=seed)
+-            gt_objs = hooks.list_dynamic_objects_gt()
+-            if not gt_objs:
++        for offset in range(max_scan):
++            if len(samples) >= target_n:
++                break
++            seed = int(args.seed_start) + offset
++            try:
++                obs = env.reset(seed=seed)
++            except Exception as exc:
++                if type(exc).__name__ == "UnStableError":
++                    skipped_unstable_seeds.append({"seed": seed, "reason": str(exc)})
++                    print(f"[diag_3d_grounding] skip unstable scene seed={seed}: {exc}", file=sys.stderr)
++                    env.close()
++                    continue
++                raise
++
++            candidates = _collect_candidate_targets(env, hooks)
++            if not candidates:
++                continue
++
++            img_h, img_w = int(obs["depth_head"].shape[0]), int(obs["depth_head"].shape[1])
++            chosen, surf_ref = _select_target_and_reference(
++                candidates,
++                obs["cam_intrinsics_head"],
++                obs["cam_extrinsics_head"],
++                img_w=img_w,
++                img_h=img_h,
++                target_name=args.target_name,
++            )
++            if chosen is None:
+                 continue
+-            gt_xyz = gt_objs[0]["pos_xyz"]
++
++            cam2world_gl = None
++            raw_env = getattr(env, "_env", None)
++            if raw_env is not None and hasattr(raw_env, "get_obs"):
++                raw_obs = raw_env.get_obs()
++                hc = raw_obs.get("observation", {}).get("head_camera", {})
++                if hc.get("cam2world_gl") is not None:
++                    cam2world_gl = np.asarray(hc["cam2world_gl"], dtype=np.float64)
++
++            if surf_ref is not None:
++                gt_xyz = surf_ref["gt_xyz"]
++                ref_uv = surf_ref["uv"]
++                ref_mode = surf_ref["ref_mode"]
++            else:
++                gt_xyz = chosen["pos_xyz"]
++                u_o, v_o, _ = project_world_to_pixel_cv(gt_xyz, obs["cam_intrinsics_head"], obs["cam_extrinsics_head"])
++                ref_uv = (u_o, v_o)
++                ref_mode = "actor_origin_oob"
++
+             if vlm is not None:
+                 g2d = vlm.locate_target_2d(obs["rgb_head"], target_description=args.target_desc)
+                 pred_uv = g2d.point_uv if g2d.ok else (-1.0, -1.0)
+                 pred_bbox = g2d.bbox_xyxy if g2d.ok else None
+                 cmode = g2d.coord_mode
+             else:
+-                u, v, _ = project_world_to_pixel_cv(gt_xyz, obs["cam_intrinsics_head"], obs["cam_extrinsics_head"])
+-                pred_uv = (u, v)
++                pred_uv = ref_uv
+                 pred_bbox = None
+                 cmode = "pixel"
+ 
++            table_z_est = estimate_table_z_from_depth(
++                obs["depth_head"],
++                obs["cam_intrinsics_head"],
++                obs["cam_extrinsics_head"],
++            )
++            selected_target_names.append(str(chosen["name"]))
++            surface_reference_modes.append(str(ref_mode))
+             samples.append(
+                 {
+                     "seed": seed,
++                    "target_name": str(chosen["name"]),
++                    "surface_ref_mode": str(ref_mode),
+                     "depth_head": obs["depth_head"],
+                     "cam_intrinsics_head": obs["cam_intrinsics_head"],
+                     "cam_extrinsics_head": obs["cam_extrinsics_head"],
++                    "cam2world_gl": cam2world_gl,
+                     "gt_xyz": gt_xyz,
+                     "pred_uv": pred_uv,
+                     "pred_bbox": pred_bbox,
+                     "coord_mode": cmode,
+-                    "table_z_hint": 0.74,
++                    "table_z_hint": table_z_est,
+                 }
+             )
+     finally:
+         env.close()
+ 
+     report = evaluate_grounding_samples(samples, max_allowed_error_m=args.max_error_m)
++    report["used_seeds"] = [int(s["seed"]) for s in samples]
++    report["skipped_unstable_seeds"] = skipped_unstable_seeds
++    report["selected_target_names"] = selected_target_names
++    report["selected_target_counts"] = dict(Counter(selected_target_names))
++    report["surface_reference_modes"] = dict(Counter(surface_reference_modes))
+     print(json.dumps(report, indent=2, ensure_ascii=False))
+     if args.out_json:
+         out_p = Path(args.out_json)
+diff --git a/recovery_mvp/scripts/run_calibration.py b/recovery_mvp/scripts/run_calibration.py
+index d0bbe8e..3ce98f7 100644
+--- a/recovery_mvp/scripts/run_calibration.py
++++ b/recovery_mvp/scripts/run_calibration.py
+@@ -179,12 +179,23 @@ def _run_calibration_episode_collect_slice(
+             _, sigma_dp = dp_runner.sample_action_chunks(n_samples=detector.n_var_samples)
+ 
+         anom = detector.update(obs, last_action_14d=last_action, sigma_dp=sigma_dp)
++        hold_state = detector.get_steady_hold_state()
++        if budgeted_env.budget.total_steps % 10 == 0:
++            router.sync_stage(obs, vlm_client=None, steady_hold_state=hold_state, eval_visual=False)
+         if not anom.triggered or anom.anomaly_type is None:
+             continue
+ 
+         last_anomaly = anom.anomaly_type
+         last_frames = (last_frames + [obs["rgb_head"].copy()])[-4:]
+-        route = router.route(anomaly_type=anom.anomaly_type, clean_obs=obs, vlm_client=vlm_client)
++        router.sync_stage(obs, vlm_client=vlm_client, steady_hold_state=hold_state, eval_visual=True)
++        route = router.route(
++            anomaly_type=anom.anomaly_type,
++            clean_obs=obs,
++            vlm_client=vlm_client,
++            steady_hold_state=hold_state,
++            kinematics=budgeted_env.kinematics,
++            auto_sync_stage=False,
++        )
+         if route.safe_abort:
+             exit_reason = f"safe_abort:{route.abort_reason}"
+             break
+@@ -376,7 +387,11 @@ def main() -> int:
+     detector = DualSourceAnomalyDetector.from_constants(constants)
+     ik_gate = IKSafetyGate(calibration=constants["robot_calibration"], gate_cfg=constants["system1"]["ik_safety_gate"])
+     prim_planner = UniversalPrimitivePlanner()
+-    handoff_ctrl = HandoffController(handoff_mode="inpainting")
++    handoff_ctrl = HandoffController(
++        handoff_mode="inpainting",
++        k_prefix=int(constants["system1"]["inpainting"]["k_prefix"]),
++        soft_mask_weights=constants["system1"]["inpainting"]["soft_mask_weights"],
++    )
+     b_env = BudgetedEnvWrapper(clean_env, max_steps=max_steps)
+ 
+     try:
+diff --git a/recovery_mvp/scripts/run_eval.py b/recovery_mvp/scripts/run_eval.py
+index 26b8382..a6ca3b7 100644
+--- a/recovery_mvp/scripts/run_eval.py
++++ b/recovery_mvp/scripts/run_eval.py
+@@ -216,6 +216,9 @@ def run_single_episode(
+             _, sigma_dp = dp_runner.sample_action_chunks(n_samples=detector.n_var_samples)
+ 
+         anom = detector.update(obs, last_action_14d=last_action, sigma_dp=sigma_dp)
++        hold_state = detector.get_steady_hold_state()
++        if budgeted_env.budget.total_steps % 10 == 0:
++            router.sync_stage(obs, vlm_client=None, steady_hold_state=hold_state, eval_visual=False)
+         if not anom.triggered or anom.anomaly_type is None:
+             continue
+ 
+@@ -225,11 +228,15 @@ def run_single_episode(
+             pending_handoff_step = None
+ 
+         num_triggers += 1
++        router.sync_stage(obs, vlm_client=vlm_client, steady_hold_state=hold_state, eval_visual=True)
+         route = router.route(
+             anomaly_type=anom.anomaly_type,
+             clean_obs=obs,
+             vlm_client=vlm_client,
+             override_handoff_mode=handoff_mode,
++            steady_hold_state=hold_state,
++            kinematics=budgeted_env.kinematics,
++            auto_sync_stage=False,
+         )
+         s2_latencies.append(float(route.latency_ms))
+         vram_monitor.sample("after_s2_route")
+diff --git a/recovery_mvp/system1/frozen_dp_runner.py b/recovery_mvp/system1/frozen_dp_runner.py
+index 20872eb..0e64a2c 100644
+--- a/recovery_mvp/system1/frozen_dp_runner.py
++++ b/recovery_mvp/system1/frozen_dp_runner.py
+@@ -286,14 +286,23 @@ class FrozenDPRunner:
+         feat = self.policy.obs_encoder(this_nobs)
+         return feat.reshape(B, -1)
+ 
++    def _has_action_normalizer(self) -> bool:
++        norm = getattr(self.policy, "normalizer", None)
++        if norm is None:
++            return False
++        params_dict = getattr(norm, "params_dict", None)
++        if params_dict is not None:
++            return "action" in params_dict
++        return "action" in norm
++
+     def normalize_actions(self, actions_14d: np.ndarray) -> torch.Tensor:
+         t = torch.as_tensor(np.asarray(actions_14d, dtype=np.float32), device=self.device)
+-        if hasattr(self.policy, "normalizer") and "action" in self.policy.normalizer:
++        if self._has_action_normalizer():
+             return self.policy.normalizer["action"].normalize(t)
+         return t
+ 
+     def unnormalize_actions(self, nactions: torch.Tensor) -> np.ndarray:
+-        if hasattr(self.policy, "normalizer") and "action" in self.policy.normalizer:
++        if self._has_action_normalizer():
+             out = self.policy.normalizer["action"].unnormalize(nactions)
+         else:
+             out = nactions
+@@ -352,10 +361,17 @@ class FrozenDPRunner:
+         n_samples: int = 4,
+         generator: torch.Generator | None = None,
+     ) -> tuple[np.ndarray, float]:
+-        """批量并行采样 N_var 条未来动作块并计算 RMS 标准差 sigma_dp（零训练 OOD 预警）。"""
++        """批量并行采样 N_var 条未来动作块并计算 RMS 标准差 sigma_dp（零训练、零全局 RNG 副作用 OOD 预警）。"""
+         self.assert_frozen()
+         n = max(2, int(n_samples))
+-        full_batch = self._run_ddim_batch(batch_size=n, generator=generator)  # (N, H, 14)
++        # 使用独立局部 Generator 进行只读 OOD 方差探测，严禁污染主策略全局 torch/CUDA RNG 流
++        if generator is None:
++            local_gen = torch.Generator(device=self.device)
++            local_gen.manual_seed(100003 + int(self.chunk_cycle_idx) * 97 + int(self.dp_infer_calls))
++            use_gen = local_gen
++        else:
++            use_gen = generator
++        full_batch = self._run_ddim_batch(batch_size=n, generator=use_gen)  # (N, H, 14)
+         self.dp_infer_calls += 1
+         start = min(max(0, self.n_obs_steps - 1), max(0, full_batch.shape[1] - self.n_action_steps))
+         end = min(full_batch.shape[1], start + self.n_action_steps)
+diff --git a/recovery_mvp/system1/inpainting_handoff.py b/recovery_mvp/system1/inpainting_handoff.py
+index f13eeae..d7228ff 100644
+--- a/recovery_mvp/system1/inpainting_handoff.py
++++ b/recovery_mvp/system1/inpainting_handoff.py
+@@ -1,14 +1,16 @@
+-"""System 1 异构控制器无缝交接（inpainting_handoff.py）。
++"""System 1 异构控制器无缝交接（inpainting_handoff.py，v1.1 时间轴精确对齐）。
+ 
+ 严格区分 G2/G3 与 G4 的唯一代码开关 handoff_mode：
+ 1. handoff_mode == "hard_cut"（仅用于 G2、G3）：
+    清空旧 action_queue -> 用恢复末帧静态复制填满 obs_buffer -> 从纯噪声采样新 Action Chunk；
+-2. handoff_mode == "inpainting"（仅用于 G4，借鉴 RTC 前缀条件去噪）：
++2. handoff_mode == "inpainting"（仅用于 G4，时间轴精确对齐冻结 DP 的 n_obs_steps）：
+    - 保持原语执行期间每步推入的真实连续 obs_buffer（严禁清空或静态复制）；
+-   - 取原语轨迹末尾 k_prefix=4 步前缀动作 a_prefix 归一化到 DP 动作空间；
+-   - 在冻结 DP 的 DDIM 反向去噪每一步 t = T_ddim -> 0 对前 k_prefix 步施加软掩码权重
+-     w = [1.0, 1.0, 0.85, 0.65] 的加噪前缀条件替换，让后 horizon - k_prefix 步自由条件去噪续写；
+-   - 丢弃前 k_prefix 步，将平滑续写的后续 n_action_steps 步直接压入 action_queue 执行！
++   - 对齐 FrozenDPRunner 的正常输出切片起点 start = n_obs_steps - 1：
++     * 历史索引 [0 .. start-1] 锚定为原语末尾已执行的最近 start 步真实动作（全 14 维权重 1.0）；
++     * 当前及后续过渡索引 [start .. k_prefix-1] 仅对 12 维非夹爪臂关节施加递减软掩码引导
++       （默认 w=[1.0, 0.75, 0.50, 0.25]），使首步输出与原语末步/当前真实 qpos 连续衔接；
++     * 严禁对夹爪通道 [6, 13] 在未来步做非法中间值软插值，避免破坏抓持状态；
++   - 去噪完成后严格从 start（而非跳前 k_prefix 步）连续切片执行 n_action_steps 步！
+ """
+ from __future__ import annotations
+ 
+@@ -21,6 +23,8 @@ import torch
+ from .frozen_dp_runner import FrozenDPRunner
+ 
+ HandoffMode = Literal["hard_cut", "inpainting"]
++ARM_JOINT_INDICES = (0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12)
++GRIPPER_INDICES = (6, 13)
+ 
+ 
+ @dataclass
+@@ -84,7 +88,7 @@ class HandoffController:
+         *,
+         handoff_mode: HandoffMode = "inpainting",
+         k_prefix: int = 4,
+-        soft_mask_weights: Sequence[float] = (1.0, 1.0, 0.85, 0.65),
++        soft_mask_weights: Sequence[float] = (1.0, 0.75, 0.50, 0.25),
+     ) -> None:
+         if handoff_mode not in ("hard_cut", "inpainting"):
+             raise ValueError(f"非法 handoff_mode='{handoff_mode}'，仅允许 'hard_cut' 或 'inpainting'")
+@@ -121,7 +125,10 @@ class HandoffController:
+ 
+         # handoff_mode == "inpainting"：严禁清空/静态复制 obs_buffer！
+         prefix = _pad_or_slice_prefix(primitive_tail_actions, self.k_prefix, action_dim=dp_runner.action_dim)
+-        chunk = self._run_prefix_inpainting_chunk(dp_runner, prefix, generator=generator)
++        qpos_curr = None
++        if isinstance(post_recovery_obs, dict) and "qpos_14d" in post_recovery_obs:
++            qpos_curr = np.asarray(post_recovery_obs["qpos_14d"], dtype=np.float64).reshape(dp_runner.action_dim)
++        chunk = self._run_prefix_inpainting_chunk(dp_runner, prefix, qpos_curr=qpos_curr, generator=generator)
+         dp_runner.replace_action_queue(chunk)
+         jump = float(np.linalg.norm(chunk[0] - last_prim_act))
+         return HandoffResult(
+@@ -136,15 +143,50 @@ class HandoffController:
+         dp_runner: FrozenDPRunner,
+         a_prefix: np.ndarray,
+         *,
++        qpos_curr: np.ndarray | None = None,
+         generator: torch.Generator | None = None,
+     ) -> np.ndarray:
+-        """冻结 DP 的 RTC-style 软掩码前缀条件 DDIM 反向去噪续写。"""
++        """时间轴对齐的冻结 DP 软掩码前缀条件 DDIM 反向去噪续写。
++
++        时间原点严格对齐 FrozenDPRunner.predict_action_chunk():
++        - start = min(max(0, n_obs_steps - 1), max(0, H - n_action_steps))
++        - 索引 [0 .. start-1] 对应最新历史观测已执行的原语动作 a_prefix[-start:]（全维锚定）；
++        - 索引 [start .. k-1] 对应即将执行的最初过渡步，仅对 12 维非夹爪臂关节施加递减软掩码引导，
++          严禁把夹爪控制值插值到破坏抓持的非法中间值；
++        - 返回切片严格从 start 开始连续取 n_action_steps 步（零时间轴跳步错位）。
++        """
+         k = self.k_prefix
+         H = dp_runner.horizon
+         Da = dp_runner.action_dim
+         if k >= H:
+             raise ValueError(f"k_prefix ({k}) 必须小于 horizon ({H})")
+ 
++        start = min(max(0, dp_runner.n_obs_steps - 1), max(0, H - dp_runner.n_action_steps))
++        end = min(H, start + dp_runner.n_action_steps)
++
++        # 构造与 horizon 时间原点精确对齐的参考前缀 [k, Da]
++        aligned_ref = np.zeros((k, Da), dtype=np.float64)
++        if start > 0:
++            hist_n = min(start, k)
++            aligned_ref[:hist_n] = a_prefix[-hist_n:]
++        # 当前时刻起手锚点：以原语末步为主，并向当前真实本体关节平滑贴合（夹爪绝不插值）
++        cont_anchor = a_prefix[-1].copy()
++        if qpos_curr is not None and Da == 14:
++            for idx in ARM_JOINT_INDICES:
++                cont_anchor[idx] = 0.5 * a_prefix[-1, idx] + 0.5 * qpos_curr[idx]
++        if start < k:
++            aligned_ref[start:k] = cont_anchor[None, :]
++
++        # 构造 [k, Da] 软掩码：历史段全维 1.0；未来过渡段仅作用于非夹爪臂关节且严格递减
++        mask_np = np.zeros((k, Da), dtype=np.float32)
++        if start > 0:
++            mask_np[: min(start, k), :] = 1.0
++        if start < k:
++            arm_cols = list(ARM_JOINT_INDICES) if Da == 14 else list(range(Da))
++            for idx in range(start, k):
++                w_val = float(np.clip(self.soft_mask_weights[idx], 0.0, 1.0))
++                mask_np[idx, arm_cols] = w_val
++
+         obs_dict = dp_runner.build_obs_tensor_dict(batch_size=1)
+         with torch.no_grad():
+             if dp_runner.supports_internal_diffusion() and getattr(dp_runner.policy, "obs_as_global_cond", True):
+@@ -157,15 +199,11 @@ class HandoffController:
+                 )
+                 scheduler.set_timesteps(num_steps, device=dp_runner.device)
+ 
+-                # 归一化前缀动作 [1, k, Da] 与递减软掩码 [1, k, 1]
+-                prefix_norm = dp_runner.normalize_actions(a_prefix).unsqueeze(0).to(
++                prefix_norm = dp_runner.normalize_actions(aligned_ref).unsqueeze(0).to(
+                     device=dp_runner.device, dtype=global_cond.dtype
+                 )
+-                soft_w = torch.as_tensor(
+-                    self.soft_mask_weights, device=dp_runner.device, dtype=global_cond.dtype
+-                ).view(1, k, 1)
++                soft_mask = torch.as_tensor(mask_np, device=dp_runner.device, dtype=global_cond.dtype).unsqueeze(0)
+ 
+-                # 初始高斯噪声轨迹 [1, H, Da]
+                 traj = torch.randn(
+                     (1, H, Da),
+                     device=dp_runner.device,
+@@ -182,27 +220,24 @@ class HandoffController:
+                 for t in scheduler.timesteps:
+                     t_batch = torch.full((1,), int(t.item()), device=dp_runner.device, dtype=torch.long)
+                     noisy_prefix = scheduler.add_noise(prefix_norm, prefix_noise, t_batch)
+-                    # 在当前去噪步之前施加软掩码前缀替换
+-                    traj[:, :k, :] = soft_w * noisy_prefix + (1.0 - soft_w) * traj[:, :k, :]
++                    traj[:, :k, :] = soft_mask * noisy_prefix + (1.0 - soft_mask) * traj[:, :k, :]
+ 
+                     model_out = dp_runner.policy.model(traj, t, local_cond=None, global_cond=global_cond)
+                     traj = scheduler.step(model_out, t, traj).prev_sample
+ 
+-                # t=0 终点软融合并反归一化
+-                traj[:, :k, :] = soft_w * prefix_norm + (1.0 - soft_w) * traj[:, :k, :]
++                # t=0 终点对非夹爪过渡段施加无跳变递减引导，夹爪通道保持 DP 原始去噪输出（零非法中间插值）
++                traj[:, :k, :] = soft_mask * prefix_norm + (1.0 - soft_mask) * traj[:, :k, :]
+                 full_action = dp_runner.unnormalize_actions(traj)[0]  # (H, Da)
+                 dp_runner.dp_infer_calls += 1
+                 dp_runner.chunk_cycle_idx += 1
+ 
+-                # 丢弃前 k_prefix 步已走过的前缀，取后续连续 n_action_steps 步
+-                end = min(H, k + dp_runner.n_action_steps)
+-                return full_action[k:end].copy()
++                return full_action[start:end].copy()
+ 
+             # 若测试环境注入了带 predict_action_inpainting 的轻量 Mock Policy
+             if hasattr(dp_runner.policy, "predict_action_inpainting"):
+                 res = dp_runner.policy.predict_action_inpainting(
+                     obs_dict,
+-                    prefix_actions=torch.as_tensor(a_prefix, dtype=torch.float32, device=dp_runner.device).unsqueeze(0),
++                    prefix_actions=torch.as_tensor(aligned_ref, dtype=torch.float32, device=dp_runner.device).unsqueeze(0),
+                     soft_mask_weights=torch.as_tensor(self.soft_mask_weights, dtype=torch.float32, device=dp_runner.device),
+                 )
+                 act_t = res["action"] if isinstance(res, dict) else res
+diff --git a/recovery_mvp/system1/universal_primitives.py b/recovery_mvp/system1/universal_primitives.py
+index 4508cd8..3c72d8b 100644
+--- a/recovery_mvp/system1/universal_primitives.py
++++ b/recovery_mvp/system1/universal_primitives.py
+@@ -23,6 +23,7 @@ import numpy as np
+ from .ik_safety_gate import IKSafetyGate, resample_joint_segment
+ 
+ ArmSide = Literal["left", "right"]
++AlignArmArg = Literal["left", "right", "both"]
+ 
+ ALLOWED_UNIVERSAL_PRIMITIVES: frozenset[str] = frozenset(
+     {
+@@ -220,24 +221,136 @@ def yield_to_safe(
+     return _pack_arm_segment_14d(q_cur, arm, smooth_seg, grip_cmd), True
+ 
+ 
++def _plan_single_arm_joint_reset(
++    q_cur: np.ndarray,
++    arm: ArmSide,
++    tgt_arm_q: np.ndarray,
++    *,
++    ctx: PrimitiveContext,
++    t_z: float,
++    allow_close_arms: bool,
++) -> tuple[np.ndarray, bool]:
++    """在关节空间生成经过 IKSafetyGate 全程预检的单臂吸引域复位轨迹段（[T, 6]）。"""
++    cur_arm_q = q_cur[0:6] if arm == "left" else q_cur[7:13]
++    raw_interp = np.linspace(cur_arm_q, tgt_arm_q, num=16)[1:]
++    smooth_seg = resample_joint_segment(raw_interp, max_joint_step_rad=ctx.ik_gate.max_joint_step_rad)
++    ok_tr, code_tr, _ = ctx.ik_gate.check_joint_trajectory(
++        ctx.kinematics,
++        arm,
++        smooth_seg,
++        other_arm_ee_xyz=ctx.other_ee_xyz(arm),
++        table_z_override=t_z,
++        allow_close_arms=allow_close_arms,
++    )
++    if ok_tr:
++        return smooth_seg, True
++
++    # 若直线关节插值触及桌面净空，则先沿 +Z 安全抬离后再关节复位（全程仍经 IKSafetyGate 严格预检）
++    if code_tr == "TABLE_CLEARANCE_VIOLATED":
++        ee = ctx.ee_pose(arm)
++        lift_z = min(ctx.ik_gate.z_max - 0.03, max(float(ee[2]) + 0.06, t_z + 0.10))
++        wp_lift = np.concatenate([ee[:2], [lift_z], ctx.topdown_quat(arm)])
++        gate_lift = ctx.ik_gate.verify_waypoint_chain(
++            ctx.kinematics,
++            arm,
++            [wp_lift],
++            other_arm_ee_xyz=ctx.other_ee_xyz(arm),
++            table_z_override=t_z,
++            allow_close_arms=allow_close_arms,
++        )
++        if gate_lift.feasible and gate_lift.planned_arm_segments:
++            lift_seg = gate_lift.planned_arm_segments[0]
++            mid_q = lift_seg[-1]
++            raw_interp2 = np.linspace(mid_q, tgt_arm_q, num=16)[1:]
++            smooth_seg2 = resample_joint_segment(raw_interp2, max_joint_step_rad=ctx.ik_gate.max_joint_step_rad)
++            ok_tr2, _, _ = ctx.ik_gate.check_joint_trajectory(
++                ctx.kinematics,
++                arm,
++                smooth_seg2,
++                other_arm_ee_xyz=ctx.other_ee_xyz(arm),
++                table_z_override=t_z,
++                allow_close_arms=allow_close_arms,
++            )
++            if ok_tr2:
++                return np.concatenate([lift_seg, smooth_seg2], axis=0), True
++
++    return np.zeros((0, 6), dtype=np.float64), False
++
++
+ def align_to_pose(
+     qpos_curr: np.ndarray,
+-    arm: ArmSide,
+-    target_xyz: np.ndarray,
++    arm: AlignArmArg,
++    target_xyz: np.ndarray | None = None,
+     pre_offset_z: float = 0.08,
+     approach_rpy: np.ndarray | None = None,
++    target_qpos_14d: np.ndarray | None = None,
+     *,
+     ctx: PrimitiveContext,
+     allow_close_arms: bool = False,
+ ) -> tuple[np.ndarray, bool]:
+-    """原语 3：基于 IK 安全预检将末端移至 target_xyz + [0, 0, pre_offset_z] 预备姿态。"""
++    """原语 3：支持笛卡尔预备位对齐或关节空间吸引域关键帧锚点安全复位（保留夹爪持物保护）。"""
+     q_cur = np.asarray(qpos_curr, dtype=np.float64).reshape(14).copy()
++    t_z = ctx.ik_gate.table_z if ctx.table_z_estimate is None else float(ctx.table_z_estimate)
++
++    # 模式 A：Reset-to-Basin 关节空间锚点安全复位（由 PlaybookRouter 绑定 $stage_anchor_qpos）
++    if target_qpos_14d is not None:
++        tgt_q14 = np.asarray(target_qpos_14d, dtype=np.float64).reshape(14)
++        if not np.all(np.isfinite(tgt_q14)):
++            return _empty_traj(), False
++
++        if arm == "both":
++            seg_l, ok_l = _plan_single_arm_joint_reset(
++                q_cur, "left", tgt_q14[0:6], ctx=ctx, t_z=t_z, allow_close_arms=allow_close_arms
++            )
++            seg_r, ok_r = _plan_single_arm_joint_reset(
++                q_cur, "right", tgt_q14[7:13], ctx=ctx, t_z=t_z, allow_close_arms=allow_close_arms
++            )
++            if not (ok_l and ok_r):
++                return _empty_traj(), False
++            n_max = max(seg_l.shape[0], seg_r.shape[0])
++            if seg_l.shape[0] < n_max:
++                seg_l = np.concatenate([seg_l, np.repeat(seg_l[-1:], n_max - seg_l.shape[0], axis=0)], axis=0)
++            if seg_r.shape[0] < n_max:
++                seg_r = np.concatenate([seg_r, np.repeat(seg_r[-1:], n_max - seg_r.shape[0], axis=0)], axis=0)
++
++            # 同步运动时逐帧核查双臂末端最小安全间距
++            if not allow_close_arms:
++                for step_i in range(n_max):
++                    fk_l = ctx.kinematics.compute_fk_world("left", seg_l[step_i])
++                    fk_r = ctx.kinematics.compute_fk_world("right", seg_r[step_i])
++                    if fk_l is not None and fk_r is not None:
++                        sep = float(np.linalg.norm(fk_l[:3] - fk_r[:3]))
++                        if sep < ctx.ik_gate.min_dual_arm_dist_m:
++                            return _empty_traj(), False
++
++            grip_l = _preserve_grip_cmd(q_cur, "left", ctx.open_cmd, ctx.close_cmd)
++            grip_r = _preserve_grip_cmd(q_cur, "right", ctx.open_cmd, ctx.close_cmd)
++            out = np.repeat(q_cur.reshape(1, 14), n_max, axis=0)
++            out[:, 0:6] = seg_l
++            out[:, 6] = grip_l
++            out[:, 7:13] = seg_r
++            out[:, 13] = grip_r
++            return out, True
++
++        if arm not in ("left", "right"):
++            return _empty_traj(), False
++        tgt_arm_q = tgt_q14[0:6] if arm == "left" else tgt_q14[7:13]
++        seg, ok_seg = _plan_single_arm_joint_reset(
++            q_cur, arm, tgt_arm_q, ctx=ctx, t_z=t_z, allow_close_arms=allow_close_arms
++        )
++        if not ok_seg:
++            return _empty_traj(), False
++        grip_cmd = _preserve_grip_cmd(q_cur, arm, ctx.open_cmd, ctx.close_cmd)
++        return _pack_arm_segment_14d(q_cur, arm, seg, grip_cmd), True
++
++    # 模式 B：笛卡尔末端预备姿态对齐
++    if target_xyz is None or arm not in ("left", "right"):
++        return _empty_traj(), False
+     tgt = np.asarray(target_xyz, dtype=np.float64).reshape(3)
+     if not np.all(np.isfinite(tgt)):
+         return _empty_traj(), False
+ 
+     quat = ctx.topdown_quat(arm) if approach_rpy is None else _euler_rpy_to_quat_wxyz(np.asarray(approach_rpy, dtype=np.float64))
+-    t_z = ctx.ik_gate.table_z if ctx.table_z_estimate is None else float(ctx.table_z_estimate)
+     goal_xyz = tgt + np.array([0.0, 0.0, float(pre_offset_z)], dtype=np.float64)
+     goal_xyz[2] = min(ctx.ik_gate.z_max - 0.03, max(goal_xyz[2], t_z + ctx.ik_gate.table_z_clearance_m + 0.01))
+     wp_goal = np.concatenate([goal_xyz, quat])
+@@ -266,7 +379,7 @@ def push_to_region(
+     *,
+     ctx: PrimitiveContext,
+ ) -> tuple[np.ndarray, bool]:
+-    """原语 4：闭爪从 src_xyz 沿 src->dst 反向退 0.04m 下压，将目标水平推回 dst_xyz 后抬起。"""
++    """原语 4：闭爪从 src_xyz 沿 src->dst 反向退避下压，将目标水平推回 dst_xyz 后抬起（全程经 IKSafetyGate 严格预检）。"""
+     q_cur = np.asarray(qpos_curr, dtype=np.float64).reshape(14).copy()
+     src = np.asarray(src_xyz, dtype=np.float64).reshape(3)
+     dst = np.asarray(dst_xyz, dtype=np.float64).reshape(3)
+@@ -280,34 +393,54 @@ def push_to_region(
+     dir_xy = delta_xy / norm_xy
+ 
+     t_z = ctx.ik_gate.table_z if ctx.table_z_estimate is None else float(ctx.table_z_estimate)
+-    contact_z = max(t_z + ctx.ik_gate.table_z_clearance_m + 0.015, float(src[2]))
+-    high_z = min(ctx.ik_gate.z_max - 0.03, contact_z + float(clearance_z))
+-
+-    start_xy = src[:2] - 0.04 * dir_xy
+-    end_xy = dst[:2]
++    min_contact_z = t_z + ctx.ik_gate.table_z_clearance_m + 0.015
++    contact_z = min(ctx.ik_gate.z_max - 0.08, max(min_contact_z, float(src[2])))
+     quat = ctx.topdown_quat(arm)
+ 
+-    wp_pre = np.concatenate([start_xy, [high_z], quat])
+-    wp_down = np.concatenate([start_xy, [contact_z], quat])
+-    wp_push = np.concatenate([end_xy, [contact_z], quat])
+-    wp_lift = np.concatenate([end_xy, [high_z], quat])
+-
+-    gate = ctx.ik_gate.verify_waypoint_chain(
+-        ctx.kinematics,
+-        arm,
+-        [wp_pre, wp_down, wp_push, wp_lift],
+-        other_arm_ee_xyz=ctx.other_ee_xyz(arm),
+-        table_z_override=t_z,
+-        allow_close_arms=False,
++    # 通用几何自适应备选序列：当严格默认偏置在工作区边缘不可达时，仅在合法物理边界内做小步退避与推进预检
++    # 严禁绕过 IKSafetyGate 碰撞、关节限位与桌面净空红线
++    base_clear = float(clearance_z)
++    candidates = (
++        {"backoff": 0.04, "frac": 1.00, "clear": base_clear},
++        {"backoff": 0.025, "frac": 1.00, "clear": min(base_clear, 0.05)},
++        {"backoff": 0.025, "frac": 0.65, "clear": min(base_clear, 0.045)},
++        {"backoff": 0.02, "frac": 0.45, "clear": min(base_clear, 0.04)},
+     )
+-    if not gate.feasible or len(gate.planned_arm_segments) != 4:
++
++    chosen_segments: list[np.ndarray] | None = None
++    for cand in candidates:
++        backoff_m = float(cand["backoff"])
++        push_frac = float(cand["frac"])
++        eff_clear = float(cand["clear"])
++        high_z = min(ctx.ik_gate.z_max - 0.03, contact_z + eff_clear)
++        start_xy = src[:2] - backoff_m * dir_xy
++        end_xy = src[:2] + push_frac * delta_xy
++
++        wp_pre = np.concatenate([start_xy, [high_z], quat])
++        wp_down = np.concatenate([start_xy, [contact_z], quat])
++        wp_push = np.concatenate([end_xy, [contact_z], quat])
++        wp_lift = np.concatenate([end_xy, [high_z], quat])
++
++        gate = ctx.ik_gate.verify_waypoint_chain(
++            ctx.kinematics,
++            arm,
++            [wp_pre, wp_down, wp_push, wp_lift],
++            other_arm_ee_xyz=ctx.other_ee_xyz(arm),
++            table_z_override=t_z,
++            allow_close_arms=False,
++        )
++        if gate.feasible and len(gate.planned_arm_segments) == 4:
++            chosen_segments = gate.planned_arm_segments
++            break
++
++    if chosen_segments is None:
+         return _empty_traj(), False
+ 
+     parts: list[np.ndarray] = []
+     # 先闭合夹爪再执行推回动作
+     parts.append(_pack_gripper_hold_14d(q_cur, arm, ctx.close_cmd, max(3, ctx.gripper_actuate_steps // 2)))
+     q_cur = parts[-1][-1].copy()
+-    for seg in gate.planned_arm_segments:
++    for seg in chosen_segments:
+         packed = _pack_arm_segment_14d(q_cur, arm, seg, ctx.close_cmd)
+         parts.append(packed)
+         q_cur = packed[-1].copy()
+@@ -400,12 +533,17 @@ class UniversalPrimitivePlanner:
+         elif primitive_name == "yield_to_safe":
+             traj, ok = yield_to_safe(qpos_curr, arm=args["arm"], ctx=ctx)
+         elif primitive_name == "align_to_pose":
++            raw_qpos = args.get("target_qpos")
++            if raw_qpos is None:
++                raw_qpos = args.get("target_qpos_14d")
++            raw_xyz = args.get("target_xyz")
+             traj, ok = align_to_pose(
+                 qpos_curr,
+                 arm=args["arm"],
+-                target_xyz=np.asarray(args["target_xyz"], dtype=np.float64),
++                target_xyz=None if raw_xyz is None else np.asarray(raw_xyz, dtype=np.float64),
+                 pre_offset_z=float(args.get("pre_offset_z", 0.08)),
+                 approach_rpy=None if args.get("approach_rpy") is None else np.asarray(args["approach_rpy"], dtype=np.float64),
++                target_qpos_14d=None if raw_qpos is None else np.asarray(raw_qpos, dtype=np.float64),
+                 ctx=ctx,
+                 allow_close_arms=bool(args.get("allow_close_arms", False)),
+             )
+diff --git a/recovery_mvp/system2/anomaly_detector.py b/recovery_mvp/system2/anomaly_detector.py
+index 2016420..da79b29 100644
+--- a/recovery_mvp/system2/anomaly_detector.py
++++ b/recovery_mvp/system2/anomaly_detector.py
+@@ -1,14 +1,20 @@
+-"""System 2 免训双源异常触发器（anomaly_detector.py）。
+-
+-严格锁定 mvp_spec_for_ai.md 3.3 节全部判定公式（零权重训练，阈值仅由训练集演示统计或校准集标量范围推导）：
+-1. 停滞检测（stall）：连续 W_stall=15 步，双臂 12 维非夹爪关节位移 ||q[t] - q[t-15]||_inf < 0.015 rad；
+-2. 空抓 / 滑脱检测（empty_grasp / slip）：
+-   - 空抓：闭合指令持续 >= 5 步，但物理指尖开度 < d_empty（默认 0.005 m，对应物理行程归一化开度）；
+-   - 滑脱：成功持物后的 10 步内物理夹爪开度突降 > 0.008 m（无张爪指令）；
+-3. DP 多采样不确定性 OOD 预警（dp_high_variance）：
+-   - 每间隔 K_var=4 个动作块周期，由冻结 DP 并行采样 N_var=4 条未来动作块计算 sigma_dp；
+-   - tau_var 锁死为训练集演示重放 sigma_dp 的 95% 分位数 × 1.25；连续 2 次 sigma_dp > tau_var 触发；
+-4. 冷却期（cooldown_steps = 16）：每次恢复交回 DP 后抑制高频重复触发 16 步。
++"""System 2 免训双源异常触发器（anomaly_detector.py，v1.1 通用物理状态机）。
++
++严格对齐 mvp_spec_for_ai.md 3.3 节与 v1.1 防误报修复（100% 任务无关、零权重训练）：
++1. 停滞检测（stall）：连续 W_stall=35 步（约 1.4 s），双臂 12 维非夹爪关节整窗峰峰值位移 < 0.015 rad；
++2. 稳态持物与滑脱检测（slip）：
++   - 仅当某侧夹爪在闭合指令下先完成闭合过渡并进入稳态持物（物理开度连续 >= 6 步稳定在
++     [d_empty_m, gripper_max_stroke_m * 0.85] 且相邻步变化 < 0.002 m），之后在该持物稳态下
++     物理开度突降 > slip_drop_delta_m 或跌破 d_empty_m 时，才判定为 slip；
++   - 彻底消除“张开 -> 正常合爪夹住物体”过程中的误报；
++3. 主动空抓检测（empty_grasp）：
++   - 仅当夹爪从张开指令切换为闭合指令、闭合前物理处于张开态，或该侧机械臂刚经历有效关节运动
++     （近窗内位移 >= arm_active_disp_rad）后，闭合持续 >= empty_grasp_streak_steps（默认 9 步）
++     且物理宽度仍 < d_empty_m 时才报 empty_grasp；
++   - 严禁对全程未动、处于闭爪待命的空闲臂重复误报；
++4. DP 多采样不确定性 OOD 预警（dp_high_variance）：
++   - 每间隔 K_var=4 个动作块周期并行采样 N_var=4 条动作块计算 sigma_dp，连续 2 次 > tau_var 触发；
++5. 冷却期（cooldown_steps = 16）：每次恢复交回 DP 后抑制高频重复触发 16 步。
+ """
+ from __future__ import annotations
+ 
+@@ -20,6 +26,8 @@ import numpy as np
+ 
+ 
+ ARM_JOINT_INDICES = (0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12)
++LEFT_ARM_INDICES = (0, 1, 2, 3, 4, 5)
++RIGHT_ARM_INDICES = (7, 8, 9, 10, 11, 12)
+ 
+ 
+ @dataclass(frozen=True)
+@@ -51,12 +59,17 @@ class DualSourceAnomalyDetector:
+     def __init__(
+         self,
+         *,
+-        w_stall_steps: int = 15,
++        w_stall_steps: int = 35,
+         stall_qpos_inf_rad: float = 0.015,
+-        empty_grasp_streak_steps: int = 5,
++        empty_grasp_streak_steps: int = 9,
+         d_empty_m: float = 0.005,
+         slip_drop_window_steps: int = 10,
+         slip_drop_delta_m: float = 0.008,
++        steady_hold_min_steps: int = 6,
++        steady_hold_max_delta_m: float = 0.002,
++        steady_hold_max_ratio: float = 0.85,
++        arm_active_disp_rad: float = 0.04,
++        arm_active_window_steps: int = 15,
+         gripper_max_stroke_m: float = 0.045,
+         gripper_open_cmd: float = 1.0,
+         gripper_close_cmd: float = 0.0,
+@@ -72,6 +85,11 @@ class DualSourceAnomalyDetector:
+         self.d_empty_m = float(d_empty_m)
+         self.slip_drop_window_steps = int(slip_drop_window_steps)
+         self.slip_drop_delta_m = float(slip_drop_delta_m)
++        self.steady_hold_min_steps = max(2, int(steady_hold_min_steps))
++        self.steady_hold_max_delta_m = float(steady_hold_max_delta_m)
++        self.steady_hold_max_ratio = float(steady_hold_max_ratio)
++        self.arm_active_disp_rad = float(arm_active_disp_rad)
++        self.arm_active_window_steps = max(2, int(arm_active_window_steps))
+         self.gripper_max_stroke_m = float(gripper_max_stroke_m)
+         self.gripper_open_cmd = float(gripper_open_cmd)
+         self.gripper_close_cmd = float(gripper_close_cmd)
+@@ -88,12 +106,17 @@ class DualSourceAnomalyDetector:
+         ad = constants_cfg.get("system2", {}).get("anomaly_detector", {})
+         rc = constants_cfg.get("robot_calibration", {})
+         return cls(
+-            w_stall_steps=int(ad.get("w_stall_steps", 15)),
++            w_stall_steps=int(ad.get("w_stall_steps", 35)),
+             stall_qpos_inf_rad=float(ad.get("stall_qpos_inf_rad", 0.015)),
+-            empty_grasp_streak_steps=int(ad.get("empty_grasp_streak_steps", 5)),
++            empty_grasp_streak_steps=int(ad.get("empty_grasp_streak_steps", 9)),
+             d_empty_m=float(ad.get("d_empty_default_m", 0.005)),
+             slip_drop_window_steps=int(ad.get("slip_drop_window_steps", 10)),
+             slip_drop_delta_m=float(ad.get("slip_drop_delta_m", 0.008)),
++            steady_hold_min_steps=int(ad.get("steady_hold_min_steps", 6)),
++            steady_hold_max_delta_m=float(ad.get("steady_hold_max_delta_m", 0.002)),
++            steady_hold_max_ratio=float(ad.get("steady_hold_max_ratio", 0.85)),
++            arm_active_disp_rad=float(ad.get("arm_active_disp_rad", 0.04)),
++            arm_active_window_steps=int(ad.get("arm_active_window_steps", 15)),
+             gripper_open_cmd=float(rc.get("gripper_open_cmd", 1.0)),
+             gripper_close_cmd=float(rc.get("gripper_close_cmd", 0.0)),
+             k_var_chunks=int(ad.get("k_var_chunks", 4)),
+@@ -106,7 +129,21 @@ class DualSourceAnomalyDetector:
+     def reset(self) -> None:
+         self.cooldown_remaining: int = 0
+         self._arm_qpos_hist: deque[np.ndarray] = deque(maxlen=self.w_stall_steps + 1)
++        self._side_arm_hist: dict[str, deque[np.ndarray]] = {
++            "left": deque(maxlen=self.arm_active_window_steps + 1),
++            "right": deque(maxlen=self.arm_active_window_steps + 1),
++        }
++        self._prev_is_close: dict[str, bool | None] = {"left": None, "right": None}
++        self._prev_width_m: dict[str, float | None] = {"left": None, "right": None}
++        self._active_close_attempt: dict[str, bool] = {"left": False, "right": False}
++        self._empty_reported_for_attempt: dict[str, bool] = {"left": False, "right": False}
+         self._close_streak: dict[str, int] = {"left": 0, "right": 0}
++        self._steady_hold: dict[str, bool] = {"left": False, "right": False}
++        self._steady_hold_streak: dict[str, int] = {"left": 0, "right": 0}
++        self._steady_window: dict[str, deque[float]] = {
++            "left": deque(maxlen=self.steady_hold_min_steps),
++            "right": deque(maxlen=self.steady_hold_min_steps),
++        }
+         self._hold_width_hist: dict[str, deque[float]] = {
+             "left": deque(maxlen=self.slip_drop_window_steps),
+             "right": deque(maxlen=self.slip_drop_window_steps),
+@@ -114,14 +151,62 @@ class DualSourceAnomalyDetector:
+         self._var_high_streak: int = 0
+ 
+     def on_handoff(self) -> None:
+-        """恢复交回 DP 后重置滑窗并启动 cooldown_steps=16 冷却期。"""
++        """恢复交回 DP 后重置异常滑窗并启动 cooldown_steps 冷却期（保留当前稳态持物记忆避免丢态）。"""
+         self.cooldown_remaining = self.cooldown_steps
+         self._arm_qpos_hist.clear()
++        self._side_arm_hist["left"].clear()
++        self._side_arm_hist["right"].clear()
++        self._active_close_attempt = {"left": False, "right": False}
++        self._empty_reported_for_attempt = {"left": False, "right": False}
+         self._close_streak = {"left": 0, "right": 0}
+         self._hold_width_hist["left"].clear()
+         self._hold_width_hist["right"].clear()
++        self._steady_window["left"].clear()
++        self._steady_window["right"].clear()
++        self._steady_hold_streak = {"left": 0, "right": 0}
+         self._var_high_streak = 0
+ 
++    def is_steady_holding(self, side: str) -> bool:
++        """查询某侧手臂当前是否处于物理稳态持物状态（100% 合法本体信息）。"""
++        return bool(self._steady_hold.get(side, False))
++
++    def get_steady_hold_state(self) -> dict[str, bool]:
++        """返回双臂当前物理稳态持物状态字典。"""
++        return {"left": bool(self._steady_hold["left"]), "right": bool(self._steady_hold["right"])}
++
++    def _side_moved_recently(self, side: str) -> bool:
++        hist = self._side_arm_hist[side]
++        if len(hist) < 2:
++            return False
++        arr = np.stack(list(hist), axis=0)
++        return float(np.max(np.ptp(arr, axis=0))) >= self.arm_active_disp_rad
++
++    def _update_steady_hold_tracker(self, side: str, *, is_close: bool, width_m: float) -> None:
++        """更新单侧夹爪的物理稳态持物状态机（要求整段稳态窗跨度 < steady_hold_max_delta_m，杜绝慢速合爪误判）。"""
++        hold_max_m = self.gripper_max_stroke_m * self.steady_hold_max_ratio
++        if not is_close:
++            self._steady_hold[side] = False
++            self._steady_hold_streak[side] = 0
++            self._steady_window[side].clear()
++            self._hold_width_hist[side].clear()
++            return
++
++        in_hold_band = self.d_empty_m <= width_m <= hold_max_m
++        if not self._steady_hold[side]:
++            if in_hold_band:
++                self._steady_window[side].append(width_m)
++                win = self._steady_window[side]
++                if len(win) >= self.steady_hold_min_steps and (max(win) - min(win)) < self.steady_hold_max_delta_m:
++                    self._steady_hold[side] = True
++                    self._steady_hold_streak[side] = len(win)
++                    self._hold_width_hist[side].clear()
++                    self._hold_width_hist[side].append(float(np.mean(list(win))))
++                else:
++                    self._steady_hold_streak[side] = len(win)
++            else:
++                self._steady_hold_streak[side] = 0
++                self._steady_window[side].clear()
++
+     def should_check_dp_variance(self, chunk_cycle_idx: int) -> bool:
+         return chunk_cycle_idx > 0 and (chunk_cycle_idx % self.k_var_chunks == 0)
+ 
+@@ -146,50 +231,108 @@ class DualSourceAnomalyDetector:
+         q14 = np.asarray(clean_obs["qpos_14d"], dtype=np.float64).reshape(14)
+         arm_q12 = q14[list(ARM_JOINT_INDICES)]
+         self._arm_qpos_hist.append(arm_q12.copy())
++        self._side_arm_hist["left"].append(q14[list(LEFT_ARM_INDICES)].copy())
++        self._side_arm_hist["right"].append(q14[list(RIGHT_ARM_INDICES)].copy())
+ 
+         w_left_m = self._opening_to_meters(float(clean_obs["gripper_opening_left"]))
+         w_right_m = self._opening_to_meters(float(clean_obs["gripper_opening_right"]))
+ 
+         if self.cooldown_remaining > 0:
+             self.cooldown_remaining -= 1
++            if last_action_14d is not None:
++                act = np.asarray(last_action_14d, dtype=np.float64).reshape(14)
++                for side, cmd_val, width_m in (
++                    ("left", float(act[6]), w_left_m),
++                    ("right", float(act[13]), w_right_m),
++                ):
++                    is_close = self._is_close_cmd(cmd_val)
++                    self._update_steady_hold_tracker(side, is_close=is_close, width_m=width_m)
++                    if is_close and self._steady_hold[side] and width_m >= self.d_empty_m:
++                        self._hold_width_hist[side].append(width_m)
++                    self._prev_is_close[side] = is_close
++                    self._prev_width_m[side] = width_m
+             return AnomalyEvent(triggered=False, anomaly_type=None, detail="in_cooldown")
+ 
+-        # 1. 空抓 / 滑脱检测（仅基于合法物理指尖编码器 + 控制指令）
++        # 1. 滑脱 / 主动空抓检测（严格区分正常合爪过渡、稳态持物与空闲待命臂）
+         if last_action_14d is not None:
+             act = np.asarray(last_action_14d, dtype=np.float64).reshape(14)
+             for side, cmd_val, width_m in (
+                 ("left", float(act[6]), w_left_m),
+                 ("right", float(act[13]), w_right_m),
+             ):
+-                if self._is_close_cmd(cmd_val):
+-                    self._close_streak[side] += 1
+-                    # (a) 持续闭合 >= 5 步且物理宽度 < d_empty_m -> 空抓
+-                    if self._close_streak[side] >= self.empty_grasp_streak_steps and width_m < self.d_empty_m:
+-                        self._close_streak[side] = 0
+-                        self._hold_width_hist[side].clear()
+-                        return AnomalyEvent(
+-                            triggered=True,
+-                            anomaly_type="empty_grasp",
+-                            detail=f"{side} 夹爪闭合持续 >= {self.empty_grasp_streak_steps} 步但物理宽度 {width_m:.4f}m < {self.d_empty_m:.4f}m",
+-                            metric_value=width_m,
+-                        )
+-                    # (b) 闭合成功持物后的 10 步内宽度突降 > slip_drop_delta_m -> 滑脱
+-                    if self._hold_width_hist[side]:
+-                        max_recent = max(self._hold_width_hist[side])
++                is_close = self._is_close_cmd(cmd_val)
++                prev_close = self._prev_is_close[side]
++                prev_w = self._prev_width_m[side]
++                moved_recently = self._side_moved_recently(side)
++
++                if is_close:
++                    # (a) 若已经处于稳态持物，先检测真实滑脱（开度突降或跌破 d_empty_m）
++                    if self._steady_hold[side]:
++                        max_recent = max(self._hold_width_hist[side]) if self._hold_width_hist[side] else (prev_w or width_m)
+                         drop = max_recent - width_m
+-                        if max_recent >= self.d_empty_m and drop > self.slip_drop_delta_m:
++                        if width_m < self.d_empty_m or drop > self.slip_drop_delta_m:
++                            self._steady_hold[side] = False
++                            self._steady_hold_streak[side] = 0
++                            self._steady_window[side].clear()
+                             self._hold_width_hist[side].clear()
++                            self._close_streak[side] = 0
++                            self._active_close_attempt[side] = False
++                            self._prev_is_close[side] = is_close
++                            self._prev_width_m[side] = width_m
+                             return AnomalyEvent(
+                                 triggered=True,
+                                 anomaly_type="slip",
+-                                detail=f"{side} 夹爪持物后 {self.slip_drop_window_steps} 步内宽度突降 {drop:.4f}m > {self.slip_drop_delta_m:.4f}m",
+-                                metric_value=drop,
++                                detail=(
++                                    f"{side} 夹爪稳态持物后发生滑脱: width={width_m:.4f}m, "
++                                    f"drop={drop:.4f}m (thr={self.slip_drop_delta_m:.4f}m, d_empty={self.d_empty_m:.4f}m)"
++                                ),
++                                metric_value=float(max(drop, self.d_empty_m - width_m)),
+                             )
+-                    if width_m >= self.d_empty_m:
+                         self._hold_width_hist[side].append(width_m)
++                    else:
++                        # 尚未稳态持物：更新稳态持物状态机（合拢过渡期绝不误报 slip）
++                        self._update_steady_hold_tracker(side, is_close=True, width_m=width_m)
++
++                    # (b) 判断是否属于主动尝试闭合的臂（消除空闲闭爪待命臂误报）
++                    if not self._active_close_attempt[side] and not self._steady_hold[side]:
++                        open_to_close = prev_close is False
++                        was_phys_open = prev_w is not None and prev_w >= self.d_empty_m
++                        active_arm_close = moved_recently and not self._empty_reported_for_attempt[side]
++                        if open_to_close or was_phys_open or active_arm_close:
++                            self._active_close_attempt[side] = True
++                            self._empty_reported_for_attempt[side] = False
++                            self._close_streak[side] = 0
++
++                    if self._active_close_attempt[side] and not self._steady_hold[side]:
++                        self._close_streak[side] += 1
++                        if self._close_streak[side] >= self.empty_grasp_streak_steps and width_m < self.d_empty_m:
++                            self._close_streak[side] = 0
++                            self._active_close_attempt[side] = False
++                            self._empty_reported_for_attempt[side] = True
++                            self._hold_width_hist[side].clear()
++                            self._prev_is_close[side] = is_close
++                            self._prev_width_m[side] = width_m
++                            return AnomalyEvent(
++                                triggered=True,
++                                anomaly_type="empty_grasp",
++                                detail=(
++                                    f"{side} 主动闭合持续 >= {self.empty_grasp_streak_steps} 步"
++                                    f"但物理宽度 {width_m:.4f}m < {self.d_empty_m:.4f}m"
++                                ),
++                                metric_value=width_m,
++                            )
++                    elif self._steady_hold[side]:
++                        # 成功进入稳态持物，结束本次空抓计时
++                        self._close_streak[side] = 0
++                        self._active_close_attempt[side] = False
+                 else:
+                     self._close_streak[side] = 0
+-                    self._hold_width_hist[side].clear()
++                    self._active_close_attempt[side] = False
++                    self._empty_reported_for_attempt[side] = False
++                    self._update_steady_hold_tracker(side, is_close=False, width_m=width_m)
++
++                self._prev_is_close[side] = is_close
++                self._prev_width_m[side] = width_m
+ 
+         # 2. DP 多采样方差 OOD 预警（连续 2 次 sigma_dp > tau_var）
+         if sigma_dp is not None and np.isfinite(float(sigma_dp)):
+@@ -206,16 +349,16 @@ class DualSourceAnomalyDetector:
+             else:
+                 self._var_high_streak = 0
+ 
+-        # 3. 停滞检测（连续 W_stall=15 步，12 维非夹爪关节位移无穷范数 < 0.015 rad）
++        # 3. 停滞检测（整段 W_stall 窗口内双臂 12 维非夹爪关节真实卡死：峰峰值位移 < stall_qpos_inf_rad）
+         if len(self._arm_qpos_hist) >= self.w_stall_steps + 1:
+-            q_old = self._arm_qpos_hist[0]
+-            q_now = self._arm_qpos_hist[-1]
+-            disp_inf = float(np.max(np.abs(q_now - q_old)))
++            win = np.stack(list(self._arm_qpos_hist), axis=0)
++            disp_inf = float(np.max(np.ptp(win, axis=0)))
+             if disp_inf < self.stall_qpos_inf_rad:
++                self._arm_qpos_hist.clear()
+                 return AnomalyEvent(
+                     triggered=True,
+                     anomaly_type="stall",
+-                    detail=f"连续 {self.w_stall_steps} 步关节位移 ||dq||_inf={disp_inf:.5f} rad < {self.stall_qpos_inf_rad:.4f} rad",
++                    detail=f"连续 {self.w_stall_steps} 步整窗关节位移 ||dq||_inf={disp_inf:.5f} rad < {self.stall_qpos_inf_rad:.4f} rad",
+                     metric_value=disp_inf,
+                 )
+ 
+diff --git a/recovery_mvp/system2/playbook_router.py b/recovery_mvp/system2/playbook_router.py
+index 4f18453..08b7221 100644
+--- a/recovery_mvp/system2/playbook_router.py
++++ b/recovery_mvp/system2/playbook_router.py
+@@ -26,6 +26,7 @@ from ..env_wrapper.grounding_3d import Grounding3DResult, unproject_2d_to_3d, un
+ from ..system3.patch_validator import assert_valid_playbook, compute_playbook_sha256
+ 
+ _GEOM_COND_RE = re.compile(r"^\s*dist_to_basin_center\s*(>|>=|<|<=)\s*([0-9]+(?:\.[0-9]+)?)\s*$")
++_ARM_JOINT_INDICES = (0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12)
+ 
+ 
+ @dataclass
+@@ -118,6 +119,8 @@ class PlaybookRouter:
+     def reset(self) -> None:
+         self.current_stage_idx: int = 0
+         self.retry_counts_by_stage: dict[str, int] = {s["stage_id"]: 0 for s in self.stages}
++        self._pred_cache_step: int | None = None
++        self._pred_cache_values: dict[str, bool] = {}
+ 
+     @property
+     def current_stage(self) -> dict[str, Any]:
+@@ -130,6 +133,210 @@ class PlaybookRouter:
+                 return
+         raise ValueError(f"未知 stage_id: {stage_id}")
+ 
++    @staticmethod
++    def _infer_steady_hold_from_obs(clean_obs: dict[str, Any]) -> dict[str, bool]:
++        """仅依赖合法白名单本体状态保守推断双臂是否处于物理持物态。"""
++        q14 = np.asarray(clean_obs["qpos_14d"], dtype=np.float64).reshape(14)
++        open_l = float(clean_obs.get("gripper_opening_left", 1.0))
++        open_r = float(clean_obs.get("gripper_opening_right", 1.0))
++        hold_l = (float(q14[6]) < 0.5) and (0.12 <= open_l <= 0.85)
++        hold_r = (float(q14[13]) < 0.5) and (0.12 <= open_r <= 0.85)
++        return {"left": bool(hold_l), "right": bool(hold_r)}
++
++    @staticmethod
++    def _infer_stage_completion_predicates(stage: dict[str, Any]) -> dict[str, bool]:
++        """100% 任务无关：仅从 Playbook 自身 stage 声明推断阶段完成（后置）谓词条件。"""
++        explicit = stage.get("postcondition_predicates")
++        if isinstance(explicit, dict) and explicit:
++            return {str(k): bool(v) for k, v in explicit.items()}
++
++        declared_ids = {str(p["pred_id"]) for p in stage.get("visual_predicates", []) if isinstance(p, dict) and p.get("pred_id")}
++        if not declared_ids:
++            return {}
++
++        pred_guarded_rules: list[dict[str, bool]] = []
++        for rule in stage.get("recovery_rules", []):
++            seq = rule.get("action_sequence") or []
++            if seq and seq[0].get("primitive") == "SAFE_ABORT":
++                continue
++            wpreds = (rule.get("when") or {}).get("predicates")
++            if isinstance(wpreds, dict) and wpreds:
++                filtered = {str(pid): bool(val) for pid, val in wpreds.items() if str(pid) in declared_ids}
++                if filtered:
++                    pred_guarded_rules.append(filtered)
++
++        if not pred_guarded_rules:
++            return {}
++
++        # 优先提取在所有带谓词守卫的非中止规则中均一致要求为同一布尔值的核心后置谓词
++        common_pids = set(pred_guarded_rules[0].keys())
++        for rpreds in pred_guarded_rules[1:]:
++            common_pids &= set(rpreds.keys())
++
++        completion: dict[str, bool] = {}
++        for pid in sorted(common_pids):
++            vals = {rpreds[pid] for rpreds in pred_guarded_rules}
++            if vals == {False}:
++                completion[pid] = True
++            elif vals == {True}:
++                completion[pid] = False
++
++        if completion:
++            return completion
++
++        # 若无公共交集，再退回全阶段仅以单一布尔值出现的谓词
++        seen_vals: dict[str, set[bool]] = {}
++        for rpreds in pred_guarded_rules:
++            for pid, val in rpreds.items():
++                seen_vals.setdefault(pid, set()).add(val)
++        for pid, vals in seen_vals.items():
++            if vals == {False}:
++                completion[pid] = True
++            elif vals == {True}:
++                completion[pid] = False
++        return completion
++
++    def _eval_stage_predicates(
++        self,
++        stage: dict[str, Any],
++        clean_obs: dict[str, Any],
++        vlm_client: Any,
++        *,
++        only_pred_ids: set[str] | None = None,
++    ) -> tuple[dict[str, bool], str | None]:
++        step_idx = int(clean_obs.get("step_idx", -1))
++        if self._pred_cache_step != step_idx:
++            self._pred_cache_step = step_idx
++            self._pred_cache_values = {}
++
++        if hasattr(vlm_client, "prepare_frame_cache"):
++            vlm_client.prepare_frame_cache(clean_obs["rgb_head"], frame_id=step_idx)
++
++        results: dict[str, bool] = {}
++        for pred in stage.get("visual_predicates", []):
++            pid = str(pred["pred_id"])
++            if only_pred_ids is not None and pid not in only_pred_ids:
++                continue
++            if pid in self._pred_cache_values:
++                results[pid] = self._pred_cache_values[pid]
++                continue
++            cam = str(pred.get("camera", "head_camera"))
++            wrist_img = None
++            if cam == "left_wrist":
++                wrist_img = clean_obs["rgb_left_wrist"]
++            elif cam == "right_wrist":
++                wrist_img = clean_obs["rgb_right_wrist"]
++            res = vlm_client.eval_yn_predicate(
++                clean_obs["rgb_head"],
++                str(pred["question_yn"]),
++                yes_threshold=float(pred.get("yes_threshold", 0.60)),
++                wrist_image=wrist_img,
++            )
++            if not res.ok or res.answer is None:
++                return results, (res.error_code or "PARSE_FAIL")
++            val = bool(res.answer)
++            self._pred_cache_values[pid] = val
++            results[pid] = val
++        return results, None
++
++    def sync_stage(
++        self,
++        clean_obs: dict[str, Any],
++        vlm_client: Any | None = None,
++        *,
++        steady_hold_state: dict[str, bool] | None = None,
++        eval_visual: bool = True,
++    ) -> str:
++        """100% 任务无关的多阶段自动同步：结合合法本体状态、关键帧关节锚点距离与 Playbook 声明谓词单调推进阶段。"""
++        if len(self.stages) <= 1:
++            return str(self.current_stage["stage_id"])
++
++        hold = (
++            {"left": bool(steady_hold_state.get("left", False)), "right": bool(steady_hold_state.get("right", False))}
++            if steady_hold_state is not None
++            else self._infer_steady_hold_from_obs(clean_obs)
++        )
++        q14 = np.asarray(clean_obs["qpos_14d"], dtype=np.float64).reshape(14)
++        lift_thr_z = self.table_z + 0.06
++        left_held_lifted = bool(hold["left"] and float(clean_obs["ee_pose_left"][2]) >= lift_thr_z)
++        right_held_lifted = bool(hold["right"] and float(clean_obs["ee_pose_right"][2]) >= lift_thr_z)
++        any_held_lifted = left_held_lifted or right_held_lifted
++
++        # 1. 本体关键帧关节锚点趋势定位（当 Playbook 含合法训练集 reference_qpos_mean_14d 时）
++        anchor_refs: dict[int, np.ndarray] = {}
++        for idx, st in enumerate(self.stages):
++            ref = (st.get("dp_basin_anchor") or {}).get("reference_qpos_mean_14d")
++            if isinstance(ref, list) and len(ref) == 14:
++                anchor_refs[idx] = np.asarray(ref, dtype=np.float64)
++
++        if len(anchor_refs) >= 2:
++            cur_idx = self.current_stage_idx
++            scores: dict[int, float] = {}
++            arm_dists: dict[int, float] = {}
++            for idx in range(cur_idx, len(self.stages)):
++                ref = anchor_refs.get(idx)
++                if ref is None:
++                    continue
++                d_arm = float(np.linalg.norm(q14[list(_ARM_JOINT_INDICES)] - ref[list(_ARM_JOINT_INDICES)]))
++                arm_dists[idx] = d_arm
++                ref_l_closed = float(ref[6]) < 0.35
++                ref_r_closed = float(ref[13]) < 0.35
++                score = d_arm
++                if left_held_lifted and not right_held_lifted:
++                    if ref_l_closed and not ref_r_closed:
++                        score -= 0.50
++                    elif ref_r_closed and not ref_l_closed:
++                        score += 1.50
++                elif right_held_lifted and not left_held_lifted:
++                    if ref_r_closed and not ref_l_closed:
++                        score -= 0.50
++                    elif ref_l_closed and not ref_r_closed:
++                        score += 1.50
++                scores[idx] = score
++
++            if any_held_lifted:
++                later_candidates = [i for i in scores if i >= max(1, cur_idx)]
++                if later_candidates:
++                    best_idx = min(later_candidates, key=lambda i: scores[i])
++                    # 要求目标阶段关节锚点确实比初始待命更接近当前姿态（杜绝空闲臂误跳后续阶段）
++                    if cur_idx == 0:
++                        if arm_dists.get(best_idx, float("inf")) < 2.2:
++                            self.current_stage_idx = best_idx
++                    elif scores[best_idx] < scores.get(cur_idx, float("inf")) - 0.15:
++                        self.current_stage_idx = best_idx
++            elif scores and cur_idx in arm_dists:
++                best_idx = min(scores, key=lambda i: scores[i])
++                if best_idx > cur_idx:
++                    ref_b = anchor_refs[best_idx]
++                    grip_match = (bool(ref_b[6] < 0.35) == bool(hold["left"])) and (bool(ref_b[13] < 0.35) == bool(hold["right"]))
++                    if grip_match and arm_dists[best_idx] < min(1.0, arm_dists[cur_idx] * 0.65):
++                        self.current_stage_idx = best_idx
++        elif any_held_lifted and self.current_stage_idx == 0:
++            # 无训练集关键帧锚点（如静态盲编）且当前某臂已稳态持物抬离桌面 -> 离开 Stage 0 避免误松爪
++            self.current_stage_idx = 1
++
++        # 2. Playbook 声明的 visual_predicates 后置完成条件推进（跨所有任务与静态/校准手册通用）
++        if eval_visual and self.use_vlm and vlm_client is not None:
++            while self.current_stage_idx < len(self.stages) - 1:
++                st = self.stages[self.current_stage_idx]
++                comp_preds = self._infer_stage_completion_predicates(st)
++                if not comp_preds:
++                    break
++                pred_vals, err = self._eval_stage_predicates(
++                    st,
++                    clean_obs,
++                    vlm_client,
++                    only_pred_ids=set(comp_preds.keys()),
++                )
++                if err is not None:
++                    break
++                if all(pred_vals.get(pid) == expected for pid, expected in comp_preds.items()):
++                    self.current_stage_idx += 1
++                else:
++                    break
++
++        return str(self.current_stage["stage_id"])
++
+     def _stage_basin_center(self, stage: dict[str, Any], clean_obs: dict[str, Any]) -> np.ndarray:
+         anchor = stage.get("dp_basin_anchor") or {}
+         # 允许合法训练集统计提供的 basin_center_xyz（由训练演示 FK/RGB-D 统计得出，非硬编码规则）
+@@ -138,6 +345,47 @@ class PlaybookRouter:
+         # 保底用当前默认桌面工作中心（位于双臂舒适吸引域中央）
+         return self.default_basin_center_xyz.copy()
+ 
++    @staticmethod
++    def _stage_anchor_qpos(
++        stage: dict[str, Any],
++        clean_obs: dict[str, Any],
++        kinematics: Any | None = None,
++    ) -> np.ndarray:
++        """绑定 $stage_anchor_qpos：优先取训练集关键帧统计，缺失时（如静态盲编）公平回退为机器人固定 ready_qpos。"""
++        anchor = stage.get("dp_basin_anchor") or {}
++        ref = anchor.get("reference_qpos_mean_14d")
++        if isinstance(ref, list) and len(ref) == 14:
++            return np.asarray(ref, dtype=np.float64).reshape(14)
++
++        q_fallback = np.asarray(clean_obs["qpos_14d"], dtype=np.float64).reshape(14).copy()
++        if kinematics is not None and hasattr(kinematics, "get_arm_ready_qpos"):
++            q_fallback[0:6] = np.asarray(kinematics.get_arm_ready_qpos("left"), dtype=np.float64)[:6]
++            q_fallback[7:13] = np.asarray(kinematics.get_arm_ready_qpos("right"), dtype=np.float64)[:6]
++        else:
++            q_fallback[0:6] = 0.0
++            q_fallback[7:13] = 0.0
++        return q_fallback
++
++    @staticmethod
++    def _rule_drops_holding_arm(rule: dict[str, Any], steady_hold: dict[str, bool]) -> bool:
++        """通用物理守卫：判断某规则是否在另一臂接手之前就张开当前稳态持物臂的夹爪。"""
++        held_arms = {side for side, is_h in steady_hold.items() if is_h}
++        if not held_arms:
++            return False
++        other_arm_grasped: set[str] = set()
++        for st in rule.get("action_sequence", []):
++            pname = str(st.get("primitive", ""))
++            args = st.get("args") or {}
++            arm = str(args.get("arm", ""))
++            if pname == "grasp_target" and arm in ("left", "right"):
++                other_arm_grasped.add(arm)
++            elif pname == "release_and_retreat" and arm in held_arms:
++                open_g = bool(args.get("open_gripper", True))
++                other = "right" if arm == "left" else "left"
++                if open_g and other not in other_arm_grasped:
++                    return True
++        return False
++
+     def _needs_obj_3d_grounding(self, stage: dict[str, Any], rules: list[dict[str, Any]]) -> bool:
+         for r in rules:
+             when = r.get("when", {})
+@@ -189,9 +437,20 @@ class PlaybookRouter:
+         clean_obs: dict[str, Any],
+         vlm_client: Any | None = None,
+         override_handoff_mode: str | None = None,
++        steady_hold_state: dict[str, bool] | None = None,
++        kinematics: Any | None = None,
++        auto_sync_stage: bool = True,
+     ) -> RouteOutcome:
+-        """在异常触发后路由并绑定 3D 参数槽位，记录端到端本地路由耗时（ms）。"""
++        """在异常触发后先同步阶段，再路由并绑定 3D/关节锚点槽位，记录端到端本地路由耗时（ms）。"""
+         t0 = time.perf_counter()
++        hold = (
++            {"left": bool(steady_hold_state.get("left", False)), "right": bool(steady_hold_state.get("right", False))}
++            if steady_hold_state is not None
++            else self._infer_steady_hold_from_obs(clean_obs)
++        )
++        if auto_sync_stage:
++            self.sync_stage(clean_obs, vlm_client=vlm_client, steady_hold_state=hold, eval_visual=True)
++
+         stage = self.current_stage
+         sid = str(stage["stage_id"])
+         retry_cnt = int(self.retry_counts_by_stage.get(sid, 0))
+@@ -212,39 +471,24 @@ class PlaybookRouter:
+                         latency_ms=dt_ms,
+                     )
+ 
+-        # 2. 按需调用本地 3B 评估当前阶段语义谓词
++        # 2. 按需调用本地 3B 评估当前阶段语义谓词（自动复用本帧 sync_stage 缓存）
+         pred_results: dict[str, bool] = {}
+         if self.use_vlm and vlm_client is not None:
+-            if hasattr(vlm_client, "prepare_frame_cache"):
+-                vlm_client.prepare_frame_cache(clean_obs["rgb_head"], frame_id=int(clean_obs["step_idx"]))
+-            for pred in stage.get("visual_predicates", []):
+-                pid = str(pred["pred_id"])
+-                cam = str(pred.get("camera", "head_camera"))
+-                wrist_img = None
+-                if cam == "left_wrist":
+-                    wrist_img = clean_obs["rgb_left_wrist"]
+-                elif cam == "right_wrist":
+-                    wrist_img = clean_obs["rgb_right_wrist"]
+-                res = vlm_client.eval_yn_predicate(
+-                    clean_obs["rgb_head"],
+-                    str(pred["question_yn"]),
+-                    yes_threshold=float(pred.get("yes_threshold", 0.60)),
+-                    wrist_image=wrist_img,
++            pred_results, pred_err = self._eval_stage_predicates(stage, clean_obs, vlm_client)
++            if pred_err is not None:
++                dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
++                return RouteOutcome(
++                    stage_id=sid,
++                    rule_id=None,
++                    safe_abort=True,
++                    abort_reason=pred_err,
++                    latency_ms=dt_ms,
++                    error_code=pred_err,
+                 )
+-                if not res.ok or res.answer is None:
+-                    dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+-                    return RouteOutcome(
+-                        stage_id=sid,
+-                        rule_id=None,
+-                        safe_abort=True,
+-                        abort_reason=res.error_code or "PARSE_FAIL",
+-                        latency_ms=dt_ms,
+-                        error_code=res.error_code or "PARSE_FAIL",
+-                    )
+-                pred_results[pid] = bool(res.answer)
+ 
+         # 3. 按需执行 2D 定位 + 5x5 深度中位数 3D 反投影（严格禁止静态兜底）
+         basin_center = self._stage_basin_center(stage, clean_obs)
++        anchor_qpos = self._stage_anchor_qpos(stage, clean_obs, kinematics=kinematics)
+         obj_xyz: np.ndarray | None = None
+         dist_to_basin: float | None = None
+         grounding_err: str | None = None
+@@ -263,33 +507,44 @@ class PlaybookRouter:
+                 obj_xyz = basin_center.copy()
+                 dist_to_basin = 0.0
+ 
+-        # 4. 按优先级匹配第一条满足条件的恢复规则
+-        matched_rule: dict[str, Any] | None = None
+-        for rule in rules:
+-            when = rule.get("when", {})
+-            allowed_anoms = when.get("anomaly_types")
+-            if allowed_anoms and anomaly_type not in allowed_anoms:
+-                continue
+-            if "retry_count_lt" in when and not (retry_cnt < int(when["retry_count_lt"])):
+-                continue
+-            if "retry_count_gte" in when and not (retry_cnt >= int(when["retry_count_gte"])):
+-                continue
++        # 4. 按优先级匹配满足条件的恢复规则；若当前已处于后续持物阶段（stage_idx > 0 且某臂稳态持物），
++        #    优先跳过会直接松爪扔掉物体的规则（通用持物安全锁）
++        protect_hold = self.current_stage_idx > 0 and any(hold.values())
+ 
+-            if self.use_vlm and isinstance(when.get("predicates"), dict):
+-                pred_ok = True
+-                for wpid, expected_bool in when["predicates"].items():
+-                    if pred_results.get(wpid) != bool(expected_bool):
+-                        pred_ok = False
+-                        break
+-                if not pred_ok:
++        def _match_candidates(enforce_hold_lock: bool) -> dict[str, Any] | None:
++            for rule in rules:
++                when = rule.get("when", {})
++                allowed_anoms = when.get("anomaly_types")
++                if allowed_anoms and anomaly_type not in allowed_anoms:
++                    continue
++                if "retry_count_lt" in when and not (retry_cnt < int(when["retry_count_lt"])):
++                    continue
++                if "retry_count_gte" in when and not (retry_cnt >= int(when["retry_count_gte"])):
+                     continue
+ 
+-            if when.get("geometry_cond"):
+-                if not _eval_geometry_cond(str(when["geometry_cond"]), dist_to_basin):
++                if self.use_vlm and isinstance(when.get("predicates"), dict):
++                    pred_ok = True
++                    for wpid, expected_bool in when["predicates"].items():
++                        if pred_results.get(wpid) != bool(expected_bool):
++                            pred_ok = False
++                            break
++                    if not pred_ok:
++                        continue
++
++                if when.get("geometry_cond"):
++                    if not _eval_geometry_cond(str(when["geometry_cond"]), dist_to_basin):
++                        continue
++
++                if enforce_hold_lock and self._rule_drops_holding_arm(rule, hold):
+                     continue
+ 
+-            matched_rule = rule
+-            break
++                return rule
++            return None
++
++        matched_rule = _match_candidates(enforce_hold_lock=protect_hold)
++        if matched_rule is None and protect_hold:
++            # 兜底：若该阶段无其他可匹配规则，仍允许命中但下方强制锁死 open_gripper=False 防松爪
++            matched_rule = _match_candidates(enforce_hold_lock=False)
+ 
+         if matched_rule is None:
+             dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+@@ -304,8 +559,9 @@ class PlaybookRouter:
+                 error_code=grounding_err,
+             )
+ 
+-        # 5. 将符号占位符绑定为真实 3D 坐标
++        # 5. 将符号占位符绑定为真实 3D 坐标或关键帧关节锚点，并执行稳态持物安全锁
+         bound_actions: list[BoundActionStep] = []
++        other_arm_grasped: set[str] = set()
+         for step_spec in matched_rule["action_sequence"]:
+             pname = str(step_spec["primitive"])
+             raw_args = copy.deepcopy(step_spec.get("args") or {})
+@@ -322,6 +578,13 @@ class PlaybookRouter:
+                 )
+ 
+             arm = str(raw_args.get("arm", "left"))
++            if pname == "grasp_target" and arm in ("left", "right"):
++                other_arm_grasped.add(arm)
++            if protect_hold and pname == "release_and_retreat" and arm in ("left", "right") and hold.get(arm, False):
++                other = "right" if arm == "left" else "left"
++                if other not in other_arm_grasped:
++                    raw_args["open_gripper"] = False
++
+             other_ee_xyz = (
+                 np.asarray(clean_obs["ee_pose_right"][:3], dtype=np.float64)
+                 if arm == "left"
+@@ -333,6 +596,7 @@ class PlaybookRouter:
+                 "$other_arm_xyz": other_ee_xyz,
+                 "$secondary_obj_3d_xyz": obj_xyz,
+                 "$goal_3d_xyz": basin_center,
++                "$stage_anchor_qpos": anchor_qpos,
+             }
+             for k, v in list(raw_args.items()):
+                 if isinstance(v, str) and v.startswith("$"):
+diff --git a/recovery_mvp/system2/qwen3b_client.py b/recovery_mvp/system2/qwen3b_client.py
+index 9e7d61c..f0b4b0b 100644
+--- a/recovery_mvp/system2/qwen3b_client.py
++++ b/recovery_mvp/system2/qwen3b_client.py
+@@ -4,9 +4,9 @@
+ 1. 单一本地常驻模型 Qwen2.5-VL-3B-Instruct（支持 4-bit AWQ/Marlin 与 bitsandbytes NF4 后端切换）；
+    不额外加载 GroundingDINO / FastSAM；
+ 2. 语义谓词（Yes/No）：严格单次前向提取 Yes/No logits（无自回归循环），输出明确概率与布尔判定；
+-3. 2D 定位：按需输出极短目标 2D 中心点 (u, v) 或框 [x1, y1, x2, y2]（Qwen2.5-VL 原生像素坐标系）；
++3. 2D 定位：按需输出极短目标 2D 边界框 [x1, y1, x2, y2] 或中心点 (u, v)（Qwen2.5-VL 原生像素坐标系）；
+ 4. 视觉 KV-Cache 单帧复用：同一异常触发时刻的 head_camera 帧仅编码一次，跨多个谓词复用缓存加速；
+-5. 禁止静默兜底：任何解析失败返回明确错误码 PARSE_FAIL，严禁捕获异常后伪造坐标或调用特权真值。
++5. 禁止静默兜底：任何解析失败或截断输出返回明确错误码 PARSE_FAIL，严禁捕获异常后伪造坐标或调用特权真值。
+ """
+ from __future__ import annotations
+ 
+@@ -40,10 +40,54 @@ class Grounding2DResult:
+     error_code: str | None = None
+ 
+ 
+-_BBOX_RE = re.compile(
++_BBOX_BRACKET_RE = re.compile(
+     r"\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]"
+ )
+-_PAIR_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)")
++_BBOX_PAREN_RE = re.compile(
++    r"\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)"
++)
++_BBOX_PLAIN_RE = re.compile(
++    r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$"
++)
++_PAIR_EXACT_RE = re.compile(
++    r"^\s*[\(\[]?\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(-?\d+(?:\.\d+)?)\s*[\)\]]?\s*$"
++)
++_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
++
++
++def _validate_bbox(
++    x1: float,
++    y1: float,
++    x2: float,
++    y2: float,
++    *,
++    img_w: int,
++    img_h: int,
++) -> tuple[tuple[float, float] | None, tuple[float, float, float, float] | None, Literal["pixel", "normalized"], str | None]:
++    if x2 <= x1 or y2 <= y1:
++        return None, None, "pixel", "PARSE_FAIL"
++    coord_mode: Literal["pixel", "normalized"] = (
++        "normalized" if max(x2, y2) <= 1.0 and min(x1, y1) >= 0.0 else "pixel"
++    )
++    if coord_mode == "pixel" and (x1 < 0 or y1 < 0 or x2 > img_w * 1.05 or y2 > img_h * 1.05):
++        return None, None, "pixel", "PARSE_FAIL"
++    cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
++    return (cx, cy), (x1, y1, x2, y2), coord_mode, None
++
++
++def _validate_point(
++    u: float,
++    v: float,
++    *,
++    img_w: int,
++    img_h: int,
++) -> tuple[tuple[float, float] | None, None, Literal["pixel", "normalized"], str | None]:
++    coord_mode: Literal["pixel", "normalized"] = (
++        "normalized" if (0.0 <= u <= 1.0 and 0.0 <= v <= 1.0) else "pixel"
++    )
++    if coord_mode == "pixel" and (u < 0 or v < 0 or u > img_w * 1.05 or v > img_h * 1.05):
++        return None, None, "pixel", "PARSE_FAIL"
++    return (u, v), None, coord_mode, None
+ 
+ 
+ def parse_2d_location_text(
+@@ -52,31 +96,38 @@ def parse_2d_location_text(
+     img_w: int,
+     img_h: int,
+ ) -> tuple[tuple[float, float] | None, tuple[float, float, float, float] | None, Literal["pixel", "normalized"], str | None]:
+-    """解析 Qwen2.5-VL 2D 点或框输出，解析失败严格返回 PARSE_FAIL（禁止静默兜底）。"""
++    """解析 Qwen2.5-VL 2D 框或单点输出，解析失败或截断畸形严格返回 PARSE_FAIL（禁止静默兜底）。"""
+     text = (raw_text or "").strip()
+     if not text:
+         return None, None, "pixel", "PARSE_FAIL"
+ 
+-    m_box = _BBOX_RE.search(text)
++    # 1. 截断/畸形前置拦截：括号不闭合或以未完成分隔符结尾直接返回 PARSE_FAIL
++    if (
++        text.count("[") != text.count("]")
++        or text.count("(") != text.count(")")
++        or text.count("{") != text.count("}")
++        or text.endswith((",", ".", "-", ":", "["))
++    ):
++        return None, None, "pixel", "PARSE_FAIL"
++
++    # 2. 优先匹配完整 4 坐标框 [x1, y1, x2, y2] 或 (x1, y1, x2, y2) 并取中心点
++    m_box = _BBOX_BRACKET_RE.search(text) or _BBOX_PAREN_RE.search(text)
+     if m_box:
+         x1, y1, x2, y2 = [float(m_box.group(i)) for i in range(1, 5)]
+-        if x2 <= x1 or y2 <= y1:
+-            return None, None, "pixel", "PARSE_FAIL"
+-        coord_mode: Literal["pixel", "normalized"] = (
+-            "normalized" if max(x2, y2) <= 1.0 and min(x1, y1) >= 0.0 else "pixel"
+-        )
+-        if coord_mode == "pixel" and (x1 < 0 or y1 < 0 or x2 > img_w * 1.05 or y2 > img_h * 1.05):
+-            return None, None, "pixel", "PARSE_FAIL"
+-        cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+-        return (cx, cy), (x1, y1, x2, y2), coord_mode, None
+-
+-    m_pt = _PAIR_RE.search(text)
+-    if m_pt:
++        return _validate_bbox(x1, y1, x2, y2, img_w=img_w, img_h=img_h)
++
++    # 3. 其次匹配无括号但完整合法的 4 坐标序列 x1,y1,x2,y2
++    m_plain_box = _BBOX_PLAIN_RE.match(text)
++    if m_plain_box:
++        x1, y1, x2, y2 = [float(m_plain_box.group(i)) for i in range(1, 5)]
++        return _validate_bbox(x1, y1, x2, y2, img_w=img_w, img_h=img_h)
++
++    # 4. 严格单点坐标：仅当整段输出为明确单点（恰好 2 个数值）时才解析为 (u, v)，
++    #    严禁从 3/4 个截断数值中静默截取前两个数当作左上角点。
++    m_pt = _PAIR_EXACT_RE.match(text)
++    if m_pt and len(_NUM_RE.findall(text)) == 2:
+         u, v = float(m_pt.group(1)), float(m_pt.group(2))
+-        coord_mode = "normalized" if (0.0 <= u <= 1.0 and 0.0 <= v <= 1.0) else "pixel"
+-        if coord_mode == "pixel" and (u < 0 or v < 0 or u > img_w * 1.05 or v > img_h * 1.05):
+-            return None, None, "pixel", "PARSE_FAIL"
+-        return (u, v), None, coord_mode, None
++        return _validate_point(u, v, img_w=img_w, img_h=img_h)
+ 
+     return None, None, "pixel", "PARSE_FAIL"
+ 
+@@ -88,6 +139,21 @@ def _to_pil_rgb(img: np.ndarray | Image.Image) -> Image.Image:
+     return Image.fromarray(arr, mode="RGB")
+ 
+ 
++def _extract_eos_ids(tokenizer: Any, model: Any) -> set[int]:
++    eos_ids: set[int] = set()
++    for candidate in (
++        getattr(tokenizer, "eos_token_id", None),
++        getattr(getattr(model, "generation_config", None), "eos_token_id", None),
++    ):
++        if isinstance(candidate, int):
++            eos_ids.add(int(candidate))
++        elif isinstance(candidate, (list, tuple, set)):
++            for x in candidate:
++                if isinstance(x, int):
++                    eos_ids.add(int(x))
++    return eos_ids
++
++
+ class Qwen3BClient:
+     """本地常驻 4-bit Qwen2.5-VL-3B 推理客户端（单次前向 Y/N Logits + 2D Grounding）。"""
+ 
+@@ -98,7 +164,7 @@ class Qwen3BClient:
+         quantization: Literal["bnb_nf4", "awq_marlin"] = "bnb_nf4",
+         min_pixels: int = 240 * 320,
+         max_pixels: int = 240 * 320,
+-        grounding_max_new_tokens: int = 12,
++        grounding_max_new_tokens: int = 32,
+         lazy_load: bool = True,
+     ) -> None:
+         self.model_id = str(model_id)
+@@ -230,7 +296,7 @@ class Qwen3BClient:
+         image: np.ndarray | Image.Image,
+         target_description: str = "target manipulation object",
+     ) -> Grounding2DResult:
+-        """按需输出极短目标 2D 像素中心点或框，解析失败严格返回 PARSE_FAIL。"""
++        """按需输出目标 2D 边界框 [x1, y1, x2, y2] 或单点 (u, v)，解析失败或截断严格返回 PARSE_FAIL。"""
+         import torch
+ 
+         if self.model is None or self.processor is None:
+@@ -245,8 +311,11 @@ class Qwen3BClient:
+                     {
+                         "type": "text",
+                         "text": (
+-                            f"Locate the requested object in this {img_w}x{img_h} image. "
+-                            "Output ONLY pixel center coordinates as 'u,v' (integers), nothing else."
++                            f"Locate the requested object in this {img_w}x{img_h} image "
++                            f"(width={img_w}, height={img_h}). "
++                            f"Output ONLY one 2D bounding box in pixel coordinates as [x1, y1, x2, y2] "
++                            f"(integers with 0 <= x1 < x2 <= {img_w} and 0 <= y1 < y2 <= {img_h}), "
++                            "or a single center point as (u, v). Output nothing else."
+                         ),
+                     }
+                 ],
+@@ -255,7 +324,10 @@ class Qwen3BClient:
+                 "role": "user",
+                 "content": [
+                     {"type": "image", "image": pil_img},
+-                    {"type": "text", "text": f"Locate: {target_description}. Output ONLY u,v:"},
++                    {
++                        "type": "text",
++                        "text": f"Locate: {target_description}. Output ONLY [x1, y1, x2, y2] or (u, v):",
++                    },
+                 ],
+             },
+         ]
+@@ -279,7 +351,26 @@ class Qwen3BClient:
+         dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+ 
+         prompt_len = int(inputs["input_ids"].shape[1])
+-        raw_text = self.processor.tokenizer.decode(gen_ids[0, prompt_len:], skip_special_tokens=True).strip()
++        gen_tokens = gen_ids[0, prompt_len:]
++        raw_text = self.processor.tokenizer.decode(gen_tokens, skip_special_tokens=True).strip()
++
++        eos_ids = _extract_eos_ids(self.processor.tokenizer, self.model)
++        truncated = (
++            int(gen_tokens.shape[0]) >= int(self.grounding_max_new_tokens)
++            and int(gen_tokens.shape[0]) > 0
++            and (not eos_ids or int(gen_tokens[-1].item()) not in eos_ids)
++        )
++        if truncated:
++            return Grounding2DResult(
++                ok=False,
++                point_uv=None,
++                bbox_xyxy=None,
++                coord_mode="pixel",
++                latency_ms=dt_ms,
++                raw_text=raw_text,
++                error_code="PARSE_FAIL",
++            )
++
+         pt, bbox, cmode, err = parse_2d_location_text(raw_text, img_w=img_w, img_h=img_h)
+         if err is not None:
+             return Grounding2DResult(
+diff --git a/recovery_mvp/system3/agentchord_adapted.py b/recovery_mvp/system3/agentchord_adapted.py
+index 933b907..f1a15a5 100644
+--- a/recovery_mvp/system3/agentchord_adapted.py
++++ b/recovery_mvp/system3/agentchord_adapted.py
+@@ -23,6 +23,7 @@ from .compiler_neon import GeminiNeonClient
+ from .patch_validator import (
+     ALLOWED_3D_PLACEHOLDERS,
+     ALLOWED_PRIMITIVES_AND_ABORT,
++    ALLOWED_QPOS_PLACEHOLDERS,
+     assert_valid_playbook,
+     compute_playbook_sha256,
+ )
+@@ -62,6 +63,11 @@ def _arranger_prompt(task_name: str, task_instruction: str, task_graph: dict[str
+         f"Task instruction: {task_instruction}\n"
+         f"Allowed primitives: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}\n"
+         f"Allowed 3D placeholders (NEVER output literal world [x,y,z]): {sorted(ALLOWED_3D_PLACEHOLDERS)}\n"
++        f"Allowed joint placeholders (NEVER output literal joint arrays): {sorted(ALLOWED_QPOS_PLACEHOLDERS)}\n"
++        "Prefer Reset-to-Basin recovery (release_and_retreat only when ungrasped + yield_to_safe + "
++        "push_to_region toward $stage_basin_center + align_to_pose with target_qpos='$stage_anchor_qpos' or "
++        "target_xyz='$stage_basin_center'), returning control smoothly to the base policy; use grasp_target sparingly.\n"
++        'Allowed anomaly types: ["stall", "empty_grasp", "slip", "dp_high_variance"]\n'
+         f"Nominal Task Graph:\n{json.dumps(task_graph, ensure_ascii=False, indent=2)}\n\n"
+         "Output STRICT JSON representing agent_recovery_spec:\n"
+         "{\n"
+@@ -88,19 +94,97 @@ def _conductor_prompt(
+     return (
+         "You are the CONDUCTOR role in AgentChord.\n"
+         "Compile the Composer's task graph and Arranger's recovery branches into a single frozen executable Playbook JSON.\n"
+-        "HARD CONSTRAINTS:\n"
+-        f"1. ONLY use primitives: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}.\n"
+-        f"2. NEVER output literal 3D world coordinates; ONLY use placeholders: {sorted(ALLOWED_3D_PLACEHOLDERS)}.\n"
++        "RECOVERY PHILOSOPHY — RESET-TO-BASIN (CRITICAL):\n"
++        "- The goal of recovery is to safely return displaced/stalled objects and arms back into the frozen base policy's "
++        "familiar Basin of Attraction so the frozen base policy autonomously completes fine grasping and manipulation.\n"
++        "- Prefer combining: release_and_retreat (ONLY when NOT holding an object, or on the non-holding arm) + "
++        "yield_to_safe (clear non-active arm) + push_to_region (nudge drifted object back to $stage_basin_center) + "
++        "align_to_pose with target_qpos='$stage_anchor_qpos' (joint-space reset to the stage's familiar posture) "
++        "or target_xyz='$stage_basin_center' with pre_offset_z.\n"
++        "- Avoid rigid top-down grasp_target unless strictly necessary and safe from toppling.\n"
++        "- In later stages where an arm is already holding the object, NEVER open the holding gripper prematurely; "
++        "retreat only the non-holding arm or align via target_qpos='$stage_anchor_qpos'.\n"
++        "HARD CONSTRAINTS (STRICTLY VALIDATED BY LINTER — VIOLATION WILL FAIL COMPILATION):\n"
++        f"1. ONLY use exact primitive names: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}.\n"
++        f"2. NEVER output literal 3D world coordinates like [0.1, 0.0, 0.8] or literal joint arrays; "
++        f"ONLY use symbolic 3D placeholders {sorted(ALLOWED_3D_PLACEHOLDERS)} and joint placeholder {sorted(ALLOWED_QPOS_PLACEHOLDERS)}.\n"
+         "3. Every recovery rule MUST set handoff_mode to 'hard_cut' (AgentChord baseline flush+reseed handoff).\n"
+-        "4. Include a retry_count_gte=2 SAFE_ABORT rule in each stage.\n"
+-        "5. Keep clearances/offsets in [0.02, 0.15], workspace_center_offset_range_m in [0.08, 0.25], yes_threshold in [0.1, 0.95].\n\n"
++        "4. Use exact key 'action_sequence' (NEVER 'primitive_plan') for the non-empty list of primitive steps in each rule.\n"
++        "5. dp_basin_anchor.workspace_center_offset_range_m MUST be a SINGLE float scalar in [0.08, 0.25] (e.g., 0.14), NEVER a list like [0.08, 0.25].\n"
++        "6. visual_predicates[] items MUST have: pred_id (non-empty string), camera ('head_camera' | 'left_wrist' | 'right_wrist'), "
++        "question_yn (non-empty Yes/No question string), yes_threshold (single float in [0.10, 0.95], e.g., 0.60).\n"
++        "7. recovery_rules[] items MUST have: rule_id (string), priority (int, lower runs first), when (object), action_sequence (non-empty list), handoff_mode ('hard_cut').\n"
++        '   - when.anomaly_types (optional list): subset of ["stall", "empty_grasp", "slip", "dp_high_variance"].\n'
++        "   - when.predicates (optional dict): map from declared pred_id (MUST exist in this stage's visual_predicates) to boolean true/false.\n"
++        "   - when.geometry_cond (optional string): MUST strictly match 'dist_to_basin_center (>|>=|<|<=) <float>' (e.g., 'dist_to_basin_center > 0.14') or omit.\n"
++        "   - when.retry_count_lt / when.retry_count_gte (optional int in [1, 3]).\n"
++        "8. Exact primitive arg schemas (arm MUST be 'left' or 'right', or 'both' for joint-space align_to_pose; clearances/offsets/lift_z/retreat_dist_m MUST be single floats in [0.02, 0.15]):\n"
++        '   - release_and_retreat: {"arm": "left"|"right", "retreat_dist_m": 0.06, "open_gripper": true|false}\n'
++        '   - yield_to_safe: {"arm": "left"|"right"}\n'
++        '   - align_to_pose (joint reset to basin anchor, PREFERRED): {"arm": "left"|"right"|"both", "target_qpos": "$stage_anchor_qpos"}\n'
++        '   - align_to_pose (Cartesian pre-pose): {"arm": "left"|"right", "target_xyz": "$stage_basin_center"|"$obj_3d_xyz", "pre_offset_z": 0.08}\n'
++        '   - push_to_region: {"arm": "left"|"right", "src_xyz": "$obj_3d_xyz", "dst_xyz": "$stage_basin_center", "clearance_z": 0.05}\n'
++        '   - grasp_target (use sparingly): {"arm": "left"|"right", "target_xyz": "$obj_3d_xyz", "grasp_yaw": 0.0, "lift_z": 0.08}\n'
++        '   - SAFE_ABORT: {"reason": "max_retry_exceeded"}\n'
++        "9. Every stage MUST include a final SAFE_ABORT rule with priority=99, when={'retry_count_gte': 2}, "
++        "action_sequence=[{'primitive': 'SAFE_ABORT', 'args': {'reason': 'max_retry_exceeded'}}], handoff_mode='hard_cut'.\n\n"
+         f"Task: {task_name} | Instruction: {task_instruction}\n"
+         f"Composer Graph:\n{json.dumps(task_graph, ensure_ascii=False, indent=2)}\n\n"
+         f"Arranger Recovery Spec:\n{json.dumps(recovery_spec, ensure_ascii=False, indent=2)}\n\n"
+-        "Output STRICT JSON with top-level keys:\n"
+-        "schema_version ('1.0'), task_name, generation ('agentchord_static'), frozen (true), compiler_model, stages[].\n"
+-        "Each stage has: stage_id, description, target_object_description, dp_basin_anchor (with source='static_blind_init_frame' and workspace_center_offset_range_m), "
+-        "visual_predicates[], recovery_rules[]."
++        "Output STRICT JSON following this exact schema template:\n"
++        "{\n"
++        '  "schema_version": "1.0",\n'
++        f'  "task_name": "{task_name}",\n'
++        '  "generation": "agentchord_static",\n'
++        '  "frozen": true,\n'
++        '  "compiler_model": "gemini-4-neon",\n'
++        '  "stages": [\n'
++        "    {\n"
++        '      "stage_id": "S1_example",\n'
++        '      "description": "Concise stage description",\n'
++        '      "target_object_description": "Target object description for 2D grounding",\n'
++        '      "dp_basin_anchor": {\n'
++        '        "source": "static_blind_init_frame",\n'
++        '        "workspace_center_offset_range_m": 0.14\n'
++        "      },\n"
++        '      "visual_predicates": [\n'
++        "        {\n"
++        '          "pred_id": "p_target_grasped",\n'
++        '          "camera": "head_camera",\n'
++        '          "question_yn": "Is the target object securely grasped by the active gripper?",\n'
++        '          "yes_threshold": 0.60\n'
++        "        }\n"
++        "      ],\n"
++        '      "recovery_rules": [\n'
++        "        {\n"
++        '          "rule_id": "r_retry_grasp",\n'
++        '          "priority": 10,\n'
++        '          "when": {\n'
++        '            "anomaly_types": ["empty_grasp", "stall"],\n'
++        '            "predicates": {"p_target_grasped": false},\n'
++        '            "retry_count_lt": 2\n'
++        "          },\n"
++        '          "action_sequence": [\n'
++        '            {"primitive": "release_and_retreat", "args": {"arm": "left", "retreat_dist_m": 0.06, "open_gripper": true}},\n'
++        '            {"primitive": "yield_to_safe", "args": {"arm": "right"}},\n'
++        '            {"primitive": "push_to_region", "args": {"arm": "left", "src_xyz": "$obj_3d_xyz", "dst_xyz": "$stage_basin_center", "clearance_z": 0.05}},\n'
++        '            {"primitive": "align_to_pose", "args": {"arm": "left", "target_qpos": "$stage_anchor_qpos"}}\n'
++        "          ],\n"
++        '          "handoff_mode": "hard_cut"\n'
++        "        },\n"
++        "        {\n"
++        '          "rule_id": "r_max_retry_abort",\n'
++        '          "priority": 99,\n'
++        '          "when": {"retry_count_gte": 2},\n'
++        '          "action_sequence": [\n'
++        '            {"primitive": "SAFE_ABORT", "args": {"reason": "max_retry_exceeded"}}\n'
++        "          ],\n"
++        '          "handoff_mode": "hard_cut"\n'
++        "        }\n"
++        "      ]\n"
++        "    }\n"
++        "  ]\n"
++        "}"
+     )
+ 
+ 
+@@ -111,7 +195,7 @@ class AgentChordAdaptedCompiler:
+         self,
+         *,
+         client: Any | None = None,
+-        compiler_model: str = "gemini-4-neon-medium",
++        compiler_model: str = "gemini-4-neon",
+         thinking_level: str = "MEDIUM",
+     ) -> None:
+         self.compiler_model = compiler_model
+diff --git a/recovery_mvp/system3/compiler_neon.py b/recovery_mvp/system3/compiler_neon.py
+index 3b38e61..3c79ead 100644
+--- a/recovery_mvp/system3/compiler_neon.py
++++ b/recovery_mvp/system3/compiler_neon.py
+@@ -30,6 +30,7 @@ from .demo_keyframe_extractor import DemoKeyframeBundle
+ from .patch_validator import (
+     ALLOWED_3D_PLACEHOLDERS,
+     ALLOWED_PRIMITIVES_AND_ABORT,
++    ALLOWED_QPOS_PLACEHOLDERS,
+     apply_and_validate_patch,
+     assert_valid_playbook,
+     compute_playbook_sha256,
+@@ -114,7 +115,7 @@ class GeminiNeonClient:
+         load_env_file()
+ 
+         self.locked_model = (
+-            locked_model or os.environ.get("GEMINI_MODEL_ID") or "gemini-4-neon-medium"
++            locked_model or os.environ.get("GEMINI_MODEL_ID") or "gemini-4-neon"
+         ).strip()
+         self.thinking_level = (os.environ.get("GEMINI_THINKING_LEVEL") or thinking_level).strip().upper()
+         self.max_retries = max(1, int(max_retries))
+@@ -262,19 +263,98 @@ def _build_gen0_prompt(
+         "on an Aloha-AgileX 14D robot.\n"
+         f"Task name: {task_name}\n"
+         f"Task instruction: {task_instruction}\n"
+-        f"Allowed primitives (ONLY use these exact names): {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}\n"
+-        f"Allowed 3D symbolic placeholders (NEVER output literal [x, y, z] coordinates!): {sorted(ALLOWED_3D_PLACEHOLDERS)}\n"
+-        "Allowed cameras: head_camera (default), left_wrist / right_wrist (ONLY for local grasp confirmation).\n"
+-        "Allowed scalar bounds: clearance_z/pre_offset_z/lift_z/retreat_dist_m in [0.02, 0.15], "
+-        "workspace_center_offset_range_m in [0.08, 0.25], retry_count_lt/gte in [1, 3], yes_threshold in [0.1, 0.95].\n"
++        "RECOVERY PHILOSOPHY — RESET-TO-BASIN (CRITICAL):\n"
++        "- The goal of recovery is to safely return displaced/stalled objects and arms back into the frozen base policy's "
++        "familiar Basin of Attraction so the frozen base policy autonomously completes fine grasping and manipulation.\n"
++        "- Prefer combining: release_and_retreat (ONLY when NOT holding an object, or on the non-holding arm) + "
++        "yield_to_safe (clear non-active arm) + push_to_region (nudge drifted object back to $stage_basin_center) + "
++        "align_to_pose with target_qpos='$stage_anchor_qpos' (joint-space reset to the stage's familiar demo posture) "
++        "or target_xyz='$stage_basin_center' with pre_offset_z.\n"
++        "- Avoid rigid top-down grasp_target unless strictly necessary and safe from toppling, as rigid top-down poses "
++        "often leave the arm outside the frozen policy's trajectory manifold.\n"
++        "- In later stages where an arm is already holding the object, NEVER open the holding gripper prematurely; "
++        "retreat only the non-holding arm or align via target_qpos='$stage_anchor_qpos'.\n"
++        "HARD CONSTRAINTS (STRICTLY VALIDATED BY LINTER — VIOLATION WILL FAIL COMPILATION):\n"
++        f"1. ONLY use exact primitive names: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}.\n"
++        f"2. NEVER output literal 3D world coordinates like [0.1, 0.0, 0.8] or literal joint arrays; "
++        f"ONLY use symbolic 3D placeholders {sorted(ALLOWED_3D_PLACEHOLDERS)} and joint placeholder {sorted(ALLOWED_QPOS_PLACEHOLDERS)}.\n"
++        "3. Every recovery rule MUST set handoff_mode to 'inpainting'.\n"
++        "4. Use exact key 'action_sequence' for the non-empty list of primitive steps in each rule.\n"
++        "5. dp_basin_anchor.workspace_center_offset_range_m MUST be a SINGLE float scalar in [0.08, 0.25] (e.g., 0.14), NEVER a list like [0.08, 0.25].\n"
++        "6. visual_predicates[] items MUST have: pred_id (non-empty string), camera ('head_camera' | 'left_wrist' | 'right_wrist', default 'head_camera'), "
++        "question_yn (non-empty Yes/No question string), yes_threshold (single float in [0.10, 0.95], e.g., 0.60).\n"
++        "7. recovery_rules[] items MUST have: rule_id (string), priority (int, lower runs first), when (object), action_sequence (non-empty list), handoff_mode ('inpainting').\n"
++        '   - when.anomaly_types (optional list): subset of ["stall", "empty_grasp", "slip", "dp_high_variance"].\n'
++        "   - when.predicates (optional dict): map from declared pred_id (MUST exist in this stage's visual_predicates) to boolean true/false.\n"
++        "   - when.geometry_cond (optional string): MUST strictly match 'dist_to_basin_center (>|>=|<|<=) <float>' (e.g., 'dist_to_basin_center > 0.14') or omit.\n"
++        "   - when.retry_count_lt / when.retry_count_gte (optional int in [1, 3]).\n"
++        "8. Exact primitive arg schemas (arm MUST be 'left' or 'right', or 'both' for joint-space align_to_pose; clearances/offsets/lift_z/retreat_dist_m MUST be single floats in [0.02, 0.15]):\n"
++        '   - release_and_retreat: {"arm": "left"|"right", "retreat_dist_m": 0.06, "open_gripper": true|false}\n'
++        '   - yield_to_safe: {"arm": "left"|"right"}\n'
++        '   - align_to_pose (joint reset to basin anchor, PREFERRED): {"arm": "left"|"right"|"both", "target_qpos": "$stage_anchor_qpos"}\n'
++        '   - align_to_pose (Cartesian pre-pose): {"arm": "left"|"right", "target_xyz": "$stage_basin_center"|"$obj_3d_xyz", "pre_offset_z": 0.08}\n'
++        '   - push_to_region: {"arm": "left"|"right", "src_xyz": "$obj_3d_xyz", "dst_xyz": "$stage_basin_center", "clearance_z": 0.05}\n'
++        '   - grasp_target (use sparingly): {"arm": "left"|"right", "target_xyz": "$obj_3d_xyz", "grasp_yaw": 0.0, "lift_z": 0.08}\n'
++        '   - SAFE_ABORT: {"reason": "max_retry_exceeded"}\n'
++        "9. Every stage MUST include a final SAFE_ABORT rule with priority=99, when={'retry_count_gte': 2}, "
++        "action_sequence=[{'primitive': 'SAFE_ABORT', 'args': {'reason': 'max_retry_exceeded'}}], handoff_mode='inpainting'.\n\n"
+         "Legitimate DP training demo keyframe statistics:\n"
+         f"{json.dumps(keyframe_meta, ensure_ascii=False, indent=2)}\n\n"
+-        "Output STRICT JSON matching schema_version '1.0' with top-level keys:\n"
+-        "schema_version, task_name, generation ('gen_0'), frozen (false), compiler_model, stages[].\n"
+-        "Each stage MUST have: stage_id, description, target_object_description, dp_basin_anchor, "
+-        "visual_predicates[] (with pred_id, camera, question_yn, yes_threshold), "
+-        "recovery_rules[] (sorted by priority, each with rule_id, priority, when, action_sequence, handoff_mode='inpainting', "
+-        "including a final SAFE_ABORT rule when retry_count_gte >= 2)."
++        "Output STRICT JSON following this exact schema template:\n"
++        "{\n"
++        '  "schema_version": "1.0",\n'
++        f'  "task_name": "{task_name}",\n'
++        '  "generation": "gen_0",\n'
++        '  "frozen": false,\n'
++        '  "compiler_model": "gemini-4-neon",\n'
++        '  "stages": [\n'
++        "    {\n"
++        '      "stage_id": "S1_example",\n'
++        '      "description": "Concise stage description",\n'
++        '      "target_object_description": "Target object description for 2D grounding",\n'
++        '      "dp_basin_anchor": {\n'
++        '        "source": "demo_keyframe_stats",\n'
++        '        "workspace_center_offset_range_m": 0.14\n'
++        "      },\n"
++        '      "visual_predicates": [\n'
++        "        {\n"
++        '          "pred_id": "p_target_grasped",\n'
++        '          "camera": "head_camera",\n'
++        '          "question_yn": "Is the target object securely grasped by the active gripper?",\n'
++        '          "yes_threshold": 0.60\n'
++        "        }\n"
++        "      ],\n"
++        '      "recovery_rules": [\n'
++        "        {\n"
++        '          "rule_id": "r_recenter_to_basin",\n'
++        '          "priority": 10,\n'
++        '          "when": {\n'
++        '            "anomaly_types": ["empty_grasp", "stall", "dp_high_variance"],\n'
++        '            "predicates": {"p_target_grasped": false},\n'
++        '            "geometry_cond": "dist_to_basin_center > 0.14",\n'
++        '            "retry_count_lt": 2\n'
++        "          },\n"
++        '          "action_sequence": [\n'
++        '            {"primitive": "release_and_retreat", "args": {"arm": "left", "retreat_dist_m": 0.06, "open_gripper": true}},\n'
++        '            {"primitive": "yield_to_safe", "args": {"arm": "right"}},\n'
++        '            {"primitive": "push_to_region", "args": {"arm": "left", "src_xyz": "$obj_3d_xyz", "dst_xyz": "$stage_basin_center", "clearance_z": 0.05}},\n'
++        '            {"primitive": "align_to_pose", "args": {"arm": "left", "target_qpos": "$stage_anchor_qpos"}}\n'
++        "          ],\n"
++        '          "handoff_mode": "inpainting"\n'
++        "        },\n"
++        "        {\n"
++        '          "rule_id": "r_max_retry_abort",\n'
++        '          "priority": 99,\n'
++        '          "when": {"retry_count_gte": 2},\n'
++        '          "action_sequence": [\n'
++        '            {"primitive": "SAFE_ABORT", "args": {"reason": "max_retry_exceeded"}}\n'
++        "          ],\n"
++        '          "handoff_mode": "inpainting"\n'
++        "        }\n"
++        "      ]\n"
++        "    }\n"
++        "  ]\n"
++        "}"
+     )
+ 
+ 
+@@ -297,23 +377,67 @@ def _build_calibration_patch_prompt(
+     return (
+         "You are System 3 performing offline failure calibration on a strictly isolated calibration split.\n"
+         "Inspect the failure multi-frame images and failure logs below, and output a GENERAL rule-level JSON patch.\n"
+-        "HARD ANTI-CHEAT RULES:\n"
+-        f"1. NEVER write literal 3D world coordinates like [0.12, -0.05, 0.78]! ONLY use placeholders: {sorted(ALLOWED_3D_PLACEHOLDERS)}.\n"
+-        f"2. ONLY use primitives: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}.\n"
+-        "3. Tuned scalars MUST stay within general physical bounds: empty_grasp_width_m in [0.005, 0.03], "
+-        "edge_safe_radius_m/workspace_center_offset_range_m in [0.08, 0.25], clearances in [0.02, 0.15], retry in [1, 3].\n\n"
++        "RECOVERY PHILOSOPHY — RESET-TO-BASIN (CRITICAL):\n"
++        "- Prefer resetting displaced objects and stalled arms back into the frozen base policy's Basin of Attraction: "
++        "release_and_retreat (only when not holding) + yield_to_safe + push_to_region (toward $stage_basin_center) + "
++        "align_to_pose(target_qpos='$stage_anchor_qpos') or align_to_pose(target_xyz='$stage_basin_center', pre_offset_z=0.08), "
++        "then hand control back smoothly to the frozen base policy. Use grasp_target sparingly.\n"
++        "HARD ANTI-CHEAT & SCHEMA RULES (STRICTLY VALIDATED BY LINTER):\n"
++        f"1. NEVER write literal 3D world coordinates like [0.12, -0.05, 0.78] or literal joint arrays! "
++        f"ONLY use 3D placeholders {sorted(ALLOWED_3D_PLACEHOLDERS)} and joint placeholder {sorted(ALLOWED_QPOS_PLACEHOLDERS)}.\n"
++        f"2. ONLY use exact primitives: {sorted(ALLOWED_PRIMITIVES_AND_ABORT)}.\n"
++        "3. Tuned scalars MUST be SINGLE float/int scalars within general physical bounds (NEVER lists): "
++        "empty_grasp_width_m in [0.005, 0.03], edge_safe_radius_m/workspace_center_offset_range_m in [0.08, 0.25], "
++        "clearance_z/pre_offset_z/lift_z/retreat_dist_m in [0.02, 0.15], yes_threshold in [0.10, 0.95], retry_count_lt/gte in [1, 3].\n"
++        "4. Each entry in stage_patches[] MUST reference an existing stage_id from Current Playbook.\n"
++        "5. Each item in add_predicates[] MUST have: pred_id (non-empty string), camera ('head_camera' | 'left_wrist' | 'right_wrist'), "
++        "question_yn (non-empty string), yes_threshold (single float in [0.10, 0.95]).\n"
++        "6. Each item in upsert_rules[] MUST have: rule_id (string), priority (int), when (object with optional "
++        'anomaly_types subset of ["stall", "empty_grasp", "slip", "dp_high_variance"], predicates referencing declared pred_id, '
++        "geometry_cond matching 'dist_to_basin_center (>|>=|<|<=) <float>', retry_count_lt/gte in [1, 3]), "
++        "action_sequence (non-empty list of {'primitive': ..., 'args': ...}), handoff_mode ('inpainting').\n"
++        "7. Exact primitive arg schemas (arm MUST be 'left' or 'right', or 'both' for joint-space align_to_pose):\n"
++        '   - release_and_retreat: {"arm": "left"|"right", "retreat_dist_m": 0.06, "open_gripper": true|false}\n'
++        '   - yield_to_safe: {"arm": "left"|"right"}\n'
++        '   - align_to_pose (joint reset, PREFERRED): {"arm": "left"|"right"|"both", "target_qpos": "$stage_anchor_qpos"}\n'
++        '   - align_to_pose (Cartesian pre-pose): {"arm": "left"|"right", "target_xyz": "$stage_basin_center"|"$obj_3d_xyz", "pre_offset_z": 0.08}\n'
++        '   - push_to_region: {"arm": "left"|"right", "src_xyz": "$obj_3d_xyz", "dst_xyz": "$stage_basin_center", "clearance_z": 0.05}\n'
++        '   - grasp_target (use sparingly): {"arm": "left"|"right", "target_xyz": "$obj_3d_xyz", "grasp_yaw": 0.0, "lift_z": 0.08}\n'
++        '   - SAFE_ABORT: {"reason": "max_retry_exceeded"}\n\n'
+         f"Current Playbook:\n{json.dumps(base_playbook, ensure_ascii=False, indent=2)}\n\n"
+         f"Calibration Failure Logs:\n{json.dumps(summary_rows, ensure_ascii=False, indent=2)}\n\n"
+-        "Return STRICT JSON patch object with optional keys:\n"
++        "Return STRICT JSON patch object following this exact schema:\n"
+         "{\n"
+         '  "rationale": "concise general failure attribution",\n'
+         '  "calibrated_thresholds": {"empty_grasp_width_m": 0.008},\n'
+         '  "stage_patches": [\n'
+         "    {\n"
+-        '      "stage_id": "...",\n'
++        '      "stage_id": "<existing_stage_id>",\n'
+         '      "workspace_center_offset_range_m": 0.14,\n'
+-        '      "add_predicates": [...],\n'
+-        '      "upsert_rules": [...]\n'
++        '      "add_predicates": [\n'
++        "        {\n"
++        '          "pred_id": "p_new_check",\n'
++        '          "camera": "head_camera",\n'
++        '          "question_yn": "Yes/No visual check question?",\n'
++        '          "yes_threshold": 0.60\n'
++        "        }\n"
++        "      ],\n"
++        '      "upsert_rules": [\n'
++        "        {\n"
++        '          "rule_id": "r_patched_rule",\n'
++        '          "priority": 15,\n'
++        '          "when": {\n'
++        '            "anomaly_types": ["empty_grasp", "stall"],\n'
++        '            "predicates": {"p_new_check": false},\n'
++        '            "retry_count_lt": 2\n'
++        "          },\n"
++        '          "action_sequence": [\n'
++        '            {"primitive": "release_and_retreat", "args": {"arm": "left", "retreat_dist_m": 0.06, "open_gripper": true}},\n'
++        '            {"primitive": "align_to_pose", "args": {"arm": "left", "target_qpos": "$stage_anchor_qpos"}}\n'
++        "          ],\n"
++        '          "handoff_mode": "inpainting"\n'
++        "        }\n"
++        "      ]\n"
+         "    }\n"
+         "  ]\n"
+         "}"
+@@ -327,7 +451,7 @@ class System3Compiler:
+         self,
+         *,
+         client: Any | None = None,
+-        compiler_model: str = "gemini-4-neon-medium",
++        compiler_model: str = "gemini-4-neon",
+         thinking_level: str = "MEDIUM",
+     ) -> None:
+         self.compiler_model = compiler_model
+diff --git a/recovery_mvp/system3/demo_keyframe_extractor.py b/recovery_mvp/system3/demo_keyframe_extractor.py
+index cff200e..1c85dbb 100644
+--- a/recovery_mvp/system3/demo_keyframe_extractor.py
++++ b/recovery_mvp/system3/demo_keyframe_extractor.py
+@@ -227,8 +227,23 @@ def extract_demo_keyframes_from_hdf5_dir(
+         with h5py.File(fp, "r") as f:
+             if "joint_action" in f and "vector" in f["joint_action"]:
+                 q = np.asarray(f["joint_action"]["vector"], dtype=np.float64)
+-            elif "state" in f:
++            elif "state" in f and isinstance(f["state"], h5py.Dataset):
+                 q = np.asarray(f["state"], dtype=np.float64)
++            elif "state" in f and isinstance(f["state"], h5py.Group):
++                st = f["state"]
++                req_keys = (
++                    "left_arm_joint_states",
++                    "left_ee_joint_states",
++                    "right_arm_joint_states",
++                    "right_ee_joint_states",
++                )
++                if not all(k in st for k in req_keys):
++                    raise KeyError(f"{fp} 的 state group 缺少必需本体键 {req_keys}，实际: {sorted(st.keys())}")
++                la = np.asarray(st["left_arm_joint_states"], dtype=np.float64)
++                lg = np.asarray(st["left_ee_joint_states"], dtype=np.float64).reshape(la.shape[0], -1)
++                ra = np.asarray(st["right_arm_joint_states"], dtype=np.float64)
++                rg = np.asarray(st["right_ee_joint_states"], dtype=np.float64).reshape(ra.shape[0], -1)
++                q = np.concatenate([la, lg, ra, rg], axis=-1)
+             else:
+                 raise KeyError(f"{fp} 缺少 joint_action/vector 或 state 合法本体键")
+ 
+@@ -242,13 +257,21 @@ def extract_demo_keyframes_from_hdf5_dir(
+                     if "depth" in hc:
+                         ep_item["head_depth"] = hc["depth"][:]
+                 elif "vision" in f and "cam_head" in f["vision"]:
+-                    ep_item["head_rgb"] = f["vision"]["cam_head"]["colors"][:]
++                    ch = f["vision"]["cam_head"]
++                    if "colors" in ch:
++                        ep_item["head_rgb"] = ch["colors"][:]
++                    if "depths" in ch:
++                        ep_item["head_depth"] = ch["depths"][:]
+ 
+-            # 可选读取合法本体末端位姿（endpose 为机械臂自身 FK）
++            # 可选读取合法本体末端位姿（endpose / state.left_ee_poses 均为机械臂自身 FK）
+             if "endpose" in f and "left_endpose" in f["endpose"]:
+                 le = np.asarray(f["endpose"]["left_endpose"], dtype=np.float64)
+                 if le.ndim == 2 and le.shape[1] >= 3:
+                     ep_item["ee_xyz"] = le[:, :3]
++            elif "state" in f and isinstance(f["state"], h5py.Group) and "left_ee_poses" in f["state"]:
++                le = np.asarray(f["state"]["left_ee_poses"], dtype=np.float64)
++                if le.ndim == 2 and le.shape[1] >= 3:
++                    ep_item["ee_xyz"] = le[:, :3]
+             episodes.append(ep_item)
+ 
+     return extract_demo_keyframes_from_episodes(
+diff --git a/recovery_mvp/system3/patch_validator.py b/recovery_mvp/system3/patch_validator.py
+index 4c35c6e..8c9f3e4 100644
+--- a/recovery_mvp/system3/patch_validator.py
++++ b/recovery_mvp/system3/patch_validator.py
+@@ -37,11 +37,20 @@ ALLOWED_3D_PLACEHOLDERS: frozenset[str] = frozenset(
+     }
+ )
+ 
++ALLOWED_QPOS_PLACEHOLDERS: frozenset[str] = frozenset(
++    {
++        "$stage_anchor_qpos",
++    }
++)
++
+ ALLOWED_CAMERAS: frozenset[str] = frozenset({"head_camera", "left_wrist", "right_wrist"})
+ ALLOWED_HANDOFF_MODES: frozenset[str] = frozenset({"hard_cut", "inpainting"})
+ POSITIONAL_ARG_KEYS: frozenset[str] = frozenset(
+     {"target_xyz", "src_xyz", "dst_xyz", "xyz", "pos", "position", "point", "center", "goal_xyz"}
+ )
++QPOS_ARG_KEYS: frozenset[str] = frozenset(
++    {"target_qpos", "target_qpos_14d", "qpos", "qpos_14d", "joint_target"}
++)
+ 
+ SCALAR_BOUNDS: dict[str, tuple[float, float]] = {
+     "empty_grasp_width_m": (0.005, 0.03),
+@@ -84,6 +93,12 @@ def _is_numeric_3vec(val: Any) -> bool:
+     return all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in val)
+ 
+ 
++def _is_numeric_array(val: Any, *, min_len: int = 4) -> bool:
++    if not isinstance(val, (list, tuple)) or len(val) < min_len:
++        return False
++    return all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in val)
++
++
+ def _check_scalar_bound(key: str, val: Any, path: str, errors: list[ValidationErrorItem]) -> None:
+     if key not in SCALAR_BOUNDS:
+         return
+@@ -120,6 +135,23 @@ def _lint_action_args(args: dict[str, Any], path: str, errors: list[ValidationEr
+                         f"位置参数 '{v}' 非法，仅允许符号占位符 {sorted(ALLOWED_3D_PLACEHOLDERS)}",
+                     )
+                 )
++        elif k in QPOS_ARG_KEYS:
++            if _is_numeric_3vec(v) or _is_numeric_array(v, min_len=2):
++                errors.append(
++                    ValidationErrorItem(
++                        "HARDCODED_JOINT_ARRAY",
++                        kp,
++                        f"严禁在 Playbook 动作参数中写死字面量关节数组，仅允许符号占位符 {sorted(ALLOWED_QPOS_PLACEHOLDERS)}",
++                    )
++                )
++            elif not isinstance(v, str) or v not in ALLOWED_QPOS_PLACEHOLDERS:
++                errors.append(
++                    ValidationErrorItem(
++                        "INVALID_PLACEHOLDER",
++                        kp,
++                        f"关节目标参数 '{v}' 非法，仅允许符号占位符 {sorted(ALLOWED_QPOS_PLACEHOLDERS)}",
++                    )
++                )
+         elif k != "approach_rpy" and _is_numeric_3vec(v):
+             errors.append(
+                 ValidationErrorItem(
+@@ -128,6 +160,14 @@ def _lint_action_args(args: dict[str, Any], path: str, errors: list[ValidationEr
+                     f"检测到疑似硬编码三维坐标数组 {v}（严禁在规则中背具体坐标）",
+                 )
+             )
++        elif _is_numeric_array(v, min_len=4):
++            errors.append(
++                ValidationErrorItem(
++                    "HARDCODED_JOINT_ARRAY",
++                    kp,
++                    f"检测到禁止的字面量数值数组（长度 {len(v)}），严禁在动作参数中硬编码关节角或轨迹",
++                )
++            )
+         elif isinstance(v, dict):
+             _lint_action_args(v, kp, errors)
+         else:
+@@ -312,10 +352,31 @@ def validate_patch_payload(patch: dict[str, Any]) -> list[ValidationErrorItem]:
+                                 f"补丁位置字段 '{k}' 禁止字面量坐标，仅允许 {sorted(ALLOWED_3D_PLACEHOLDERS)}，实际: {v}",
+                             )
+                         )
++                elif k in QPOS_ARG_KEYS:
++                    if _is_numeric_3vec(v) or _is_numeric_array(v, min_len=2):
++                        errors.append(
++                            ValidationErrorItem(
++                                "HARDCODED_JOINT_ARRAY",
++                                kp,
++                                f"补丁关节字段 '{k}' 禁止字面量关节数组，仅允许 {sorted(ALLOWED_QPOS_PLACEHOLDERS)}",
++                            )
++                        )
++                    elif not isinstance(v, str) or v not in ALLOWED_QPOS_PLACEHOLDERS:
++                        errors.append(
++                            ValidationErrorItem(
++                                "INVALID_PLACEHOLDER",
++                                kp,
++                                f"补丁关节字段 '{k}' 非法占位符 '{v}'，仅允许 {sorted(ALLOWED_QPOS_PLACEHOLDERS)}",
++                            )
++                        )
+                 elif k != "approach_rpy" and k not in ("reference_qpos_mean_14d", "reference_qpos_std_14d") and _is_numeric_3vec(v):
+                     errors.append(
+                         ValidationErrorItem("HARDCODED_WORLD_COORD", kp, f"补丁中检测到禁止的三维坐标字面量: {v}")
+                     )
++                elif k not in ("reference_qpos_mean_14d", "reference_qpos_std_14d") and _is_numeric_array(v, min_len=4):
++                    errors.append(
++                        ValidationErrorItem("HARDCODED_JOINT_ARRAY", kp, f"补丁中检测到禁止的字面量数值数组（长度 {len(v)}）")
++                    )
+                 else:
+                     _check_scalar_bound(k, v, kp, errors)
+                     _walk(v, kp)
+diff --git a/recovery_mvp/tests/test_mvp_full_pipeline.py b/recovery_mvp/tests/test_mvp_full_pipeline.py
+index 996fc96..bf47bd9 100644
+--- a/recovery_mvp/tests/test_mvp_full_pipeline.py
++++ b/recovery_mvp/tests/test_mvp_full_pipeline.py
+@@ -344,7 +344,7 @@ def _sample_valid_playbook(*, frozen: bool = True, handoff_mode: str = "inpainti
+         "task_name": "handover_block",
+         "generation": "gen_1",
+         "frozen": frozen,
+-        "compiler_model": "gemini-4-neon-medium",
++        "compiler_model": "gemini-4-neon",
+         "calibrated_on_seeds_sha256": "deadbeef" * 8,
+         "stages": [
+             {
+@@ -583,13 +583,18 @@ def test_anomaly_detector_all_triggers_and_cooldown() -> None:
+     tau_var = calibrate_tau_var_from_demos([0.04, 0.05, 0.06, 0.08, 0.10])
+     assert abs(tau_var - float(np.quantile([0.04, 0.05, 0.06, 0.08, 0.10], 0.95) * 1.25)) < 1e-8
+ 
+-    det = DualSourceAnomalyDetector(tau_var=tau_var, cooldown_steps=16)
++    det = DualSourceAnomalyDetector(tau_var=tau_var, cooldown_steps=16, w_stall_steps=15, empty_grasp_streak_steps=5)
+     base_obs = {
+         "qpos_14d": np.zeros(14, dtype=np.float64),
+         "gripper_opening_left": 0.9,
+         "gripper_opening_right": 0.9,
+     }
+-    # 1. 空抓：闭合指令持续 5 步 + 物理开度 0.02（0.0009m < 0.005m）
++    # 1. 空抓：先张开再主动切换为闭合指令持续 5 步 + 物理开度 0.02（0.0009m < 0.005m）
++    open_act = np.zeros(14, dtype=np.float64)
++    open_act[6] = 1.0
++    open_act[13] = 1.0
++    assert not det.update(base_obs, last_action_14d=open_act).triggered
++
+     close_act = np.zeros(14, dtype=np.float64)
+     close_act[6] = 0.0
+     close_act[13] = 1.0
+@@ -713,7 +718,7 @@ def test_system3_keyframe_extractor_compiler_and_agentchord_adapted(tmp_path: Pa
+ 
+         def generate_json(self, prompt: str, images: Any, temperature: float = 0.0) -> tuple[dict[str, Any], dict[str, Any]]:
+             self.calls += 1
+-            meta = {"compiler_model": "gemini-4-neon-medium", "thinking_level": "MEDIUM", "api_calls": 1}
++            meta = {"compiler_model": "gemini-4-neon", "thinking_level": "MEDIUM", "api_calls": 1}
+             if "Current Playbook" in prompt:
+                 return {"rationale": "adjust radius", "stage_patches": [{"stage_id": "S1_left_grasp", "workspace_center_offset_range_m": 0.15}]}, meta
+             if "COMPOSER" in prompt:

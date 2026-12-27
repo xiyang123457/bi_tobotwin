@@ -1,0 +1,20 @@
+{
+  "task": "handover_block",
+  "split": "calib",
+  "env_mode": "demo_randomized",
+  "count": 10,
+  "seeds": [
+    1001,
+    1002,
+    1003,
+    1004,
+    1005,
+    1006,
+    1007,
+    1008,
+    1009,
+    1011
+  ],
+  "sha256": "4460b53f4b08e007c2710c763482530713e004fbd50cda115d9a6481c8cec1af",
+  "readonly": false
+}

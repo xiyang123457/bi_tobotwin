@@ -1,0 +1,94 @@
+=== [master] Gate 0 DP 50.ckpt Anneal Health Check (20 seeds, 8 parallel shards on GPU 0+1) ===
+[master] Timestamp: 20261226_164416
+[master] Start time: Sat Dec 26 04:44:20 PM CST 2026
+[master] Hostname: ps
+[master] Python: /mnt/sda/students/yangxi/miniforge3/envs/robotwin_mvp/bin/python
+[master] CKPT sha256sum:
+aeb16fa93233b900f094ef1447f0fc2122f1b5d841842ad3f8b5634dc1a86f55  /mnt/sda/students/yangxi/ckpts/dp_3cam_handover_block_anneal_ddp_bs128_ep150/50.ckpt
+[master] Pre-launch nvidia-smi:
+Sat Dec 26 16:44:22 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 570.211.01             Driver Version: 570.211.01     CUDA Version: 12.8     |
+|-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA RTX 5880 Ada Gene...    On  |   00000000:16:00.0 Off |                  Off |
+| 30%   33C    P8             21W /  285W |      17MiB /  49140MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+|   1  NVIDIA RTX 5880 Ada Gene...    On  |   00000000:38:00.0 Off |                  Off |
+| 30%   31C    P8             21W /  285W |      18MiB /  49140MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+                                                                                         
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|    0   N/A  N/A            6851      G   /usr/lib/xorg/Xorg                        4MiB |
+|    1   N/A  N/A            6851      G   /usr/lib/xorg/Xorg                        4MiB |
++-----------------------------------------------------------------------------------------+
+[master] Launching 8 parallel shards (GPU 0: shards 0-3, GPU 1: shards 4-7)...
+[master] Starting shard 0 (GPU 0) -> /mnt/sda/students/yangxi/outputs/logs/gate0_dp50_health_20261226_164416_shard0.log
+[master] CMD[shard_0]: CUDA_VISIBLE_DEVICES=0 python -u recovery_mvp/scripts/run_eval.py --task handover_block --group G1_frozen_dp --split test --env_mode demo_clean --playbook none --dp_ckpt /mnt/sda/students/yangxi/ckpts/dp_3cam_handover_block_anneal_ddp_bs128_ep150/50.ckpt --robotwin_root /mnt/sda/students/yangxi/RoboTwin --seeds_file /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/seeds_shard0.json --out_dir /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/shard_0 --save_videos 1 --min_free_vram_gb 18.0
+[master] Launched shard 0 pid=2666806
+[master] Starting shard 4 (GPU 1) -> /mnt/sda/students/yangxi/outputs/logs/gate0_dp50_health_20261226_164416_shard4.log
+[master] CMD[shard_4]: CUDA_VISIBLE_DEVICES=1 python -u recovery_mvp/scripts/run_eval.py --task handover_block --group G1_frozen_dp --split test --env_mode demo_clean --playbook none --dp_ckpt /mnt/sda/students/yangxi/ckpts/dp_3cam_handover_block_anneal_ddp_bs128_ep150/50.ckpt --robotwin_root /mnt/sda/students/yangxi/RoboTwin --seeds_file /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/seeds_shard4.json --out_dir /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/shard_4 --save_videos 1 --min_free_vram_gb 18.0
+[master] Launched shard 4 pid=2666902
+[master] Starting shard 1 (GPU 0) -> /mnt/sda/students/yangxi/outputs/logs/gate0_dp50_health_20261226_164416_shard1.log
+[master] CMD[shard_1]: CUDA_VISIBLE_DEVICES=0 python -u recovery_mvp/scripts/run_eval.py --task handover_block --group G1_frozen_dp --split test --env_mode demo_clean --playbook none --dp_ckpt /mnt/sda/students/yangxi/ckpts/dp_3cam_handover_block_anneal_ddp_bs128_ep150/50.ckpt --robotwin_root /mnt/sda/students/yangxi/RoboTwin --seeds_file /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/seeds_shard1.json --out_dir /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/shard_1 --save_videos 1 --min_free_vram_gb 18.0
+[master] Launched shard 1 pid=2667058
+[master] Starting shard 5 (GPU 1) -> /mnt/sda/students/yangxi/outputs/logs/gate0_dp50_health_20261226_164416_shard5.log
+[master] CMD[shard_5]: CUDA_VISIBLE_DEVICES=1 python -u recovery_mvp/scripts/run_eval.py --task handover_block --group G1_frozen_dp --split test --env_mode demo_clean --playbook none --dp_ckpt /mnt/sda/students/yangxi/ckpts/dp_3cam_handover_block_anneal_ddp_bs128_ep150/50.ckpt --robotwin_root /mnt/sda/students/yangxi/RoboTwin --seeds_file /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/seeds_shard5.json --out_dir /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/shard_5 --save_videos 1 --min_free_vram_gb 18.0
+[master] Launched shard 5 pid=2667298
+[master] Starting shard 2 (GPU 0) -> /mnt/sda/students/yangxi/outputs/logs/gate0_dp50_health_20261226_164416_shard2.log
+[master] CMD[shard_2]: CUDA_VISIBLE_DEVICES=0 python -u recovery_mvp/scripts/run_eval.py --task handover_block --group G1_frozen_dp --split test --env_mode demo_clean --playbook none --dp_ckpt /mnt/sda/students/yangxi/ckpts/dp_3cam_handover_block_anneal_ddp_bs128_ep150/50.ckpt --robotwin_root /mnt/sda/students/yangxi/RoboTwin --seeds_file /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/seeds_shard2.json --out_dir /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/shard_2 --save_videos 1 --min_free_vram_gb 18.0
+[master] Launched shard 2 pid=2667648
+[master] Starting shard 6 (GPU 1) -> /mnt/sda/students/yangxi/outputs/logs/gate0_dp50_health_20261226_164416_shard6.log
+[master] CMD[shard_6]: CUDA_VISIBLE_DEVICES=1 python -u recovery_mvp/scripts/run_eval.py --task handover_block --group G1_frozen_dp --split test --env_mode demo_clean --playbook none --dp_ckpt /mnt/sda/students/yangxi/ckpts/dp_3cam_handover_block_anneal_ddp_bs128_ep150/50.ckpt --robotwin_root /mnt/sda/students/yangxi/RoboTwin --seeds_file /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/seeds_shard6.json --out_dir /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/shard_6 --save_videos 1 --min_free_vram_gb 18.0
+[master] Launched shard 6 pid=2668004
+[master] Starting shard 3 (GPU 0) -> /mnt/sda/students/yangxi/outputs/logs/gate0_dp50_health_20261226_164416_shard3.log
+[master] CMD[shard_3]: CUDA_VISIBLE_DEVICES=0 python -u recovery_mvp/scripts/run_eval.py --task handover_block --group G1_frozen_dp --split test --env_mode demo_clean --playbook none --dp_ckpt /mnt/sda/students/yangxi/ckpts/dp_3cam_handover_block_anneal_ddp_bs128_ep150/50.ckpt --robotwin_root /mnt/sda/students/yangxi/RoboTwin --seeds_file /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/seeds_shard3.json --out_dir /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/shard_3 --save_videos 1 --min_free_vram_gb 18.0
+[master] Launched shard 3 pid=2668474
+[master] Starting shard 7 (GPU 1) -> /mnt/sda/students/yangxi/outputs/logs/gate0_dp50_health_20261226_164416_shard7.log
+[master] CMD[shard_7]: CUDA_VISIBLE_DEVICES=1 python -u recovery_mvp/scripts/run_eval.py --task handover_block --group G1_frozen_dp --split test --env_mode demo_clean --playbook none --dp_ckpt /mnt/sda/students/yangxi/ckpts/dp_3cam_handover_block_anneal_ddp_bs128_ep150/50.ckpt --robotwin_root /mnt/sda/students/yangxi/RoboTwin --seeds_file /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/seeds_shard7.json --out_dir /mnt/sda/students/yangxi/outputs/gate0_dp50_anneal_health/shard_7 --save_videos 1 --min_free_vram_gb 18.0
+[master] Launched shard 7 pid=2669041
+[master] All 8 shards launched. Waiting for completion...
+[master] shard 0 (GPU 0, pid=2666806) exited with rc=0 in 438s at Sat Dec 26 04:51:41 PM CST 2026
+[master] shard 1 (GPU 0, pid=2667058) exited with rc=0 in 430s at Sat Dec 26 04:51:41 PM CST 2026
+[master] shard 2 (GPU 0, pid=2667648) exited with rc=0 in 422s at Sat Dec 26 04:51:41 PM CST 2026
+[master] shard 3 (GPU 0, pid=2668474) exited with rc=0 in 414s at Sat Dec 26 04:51:41 PM CST 2026
+[master] shard 4 (GPU 1, pid=2666902) exited with rc=0 in 445s at Sat Dec 26 04:51:52 PM CST 2026
+[master] shard 5 (GPU 1, pid=2667298) exited with rc=0 in 545s at Sat Dec 26 04:53:40 PM CST 2026
+[master] shard 6 (GPU 1, pid=2668004) exited with rc=0 in 537s at Sat Dec 26 04:53:40 PM CST 2026
+[master] shard 7 (GPU 1, pid=2669041) exited with rc=0 in 529s at Sat Dec 26 04:53:40 PM CST 2026
+[master] All 8 shards finished in 557s. RCs=0 0 0 0 0 0 0 0 FAIL=0
+[master] Post-run nvidia-smi:
+Sat Dec 26 16:53:40 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 570.211.01             Driver Version: 570.211.01     CUDA Version: 12.8     |
+|-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA RTX 5880 Ada Gene...    On  |   00000000:16:00.0 Off |                  Off |
+| 30%   35C    P8             21W /  285W |      17MiB /  49140MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+|   1  NVIDIA RTX 5880 Ada Gene...    On  |   00000000:38:00.0 Off |                  Off |
+| 30%   43C    P0             65W /  285W |      18MiB /  49140MiB |     46%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+                                                                                         
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|    0   N/A  N/A            6851      G   /usr/lib/xorg/Xorg                        4MiB |
+|    1   N/A  N/A            6851      G   /usr/lib/xorg/Xorg                        4MiB |
++-----------------------------------------------------------------------------------------+

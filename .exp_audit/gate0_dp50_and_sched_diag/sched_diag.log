@@ -1,0 +1,100 @@
+=== [diag-master] Read-Only Scheduler Diagnostic on 200.ckpt (seeds 1000..1009) ===
+[diag-master] Timestamp: 20261226_165727
+[diag-master] Start time: Sat Dec 26 04:57:32 PM CST 2026
+[diag-master] CKPT sha256sum:
+520c02c33609401025fc8d1d6ed33e0ff4ceb43536a679d93437ac9b039f8c70  /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt
+[diag-master] Pre-launch nvidia-smi:
+Sat Dec 26 16:57:34 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 570.211.01             Driver Version: 570.211.01     CUDA Version: 12.8     |
+|-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA RTX 5880 Ada Gene...    On  |   00000000:16:00.0 Off |                  Off |
+| 30%   34C    P8             21W /  285W |      17MiB /  49140MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+|   1  NVIDIA RTX 5880 Ada Gene...    On  |   00000000:38:00.0 Off |                  Off |
+| 30%   32C    P8             22W /  285W |      18MiB /  49140MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+                                                                                         
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|    0   N/A  N/A            6851      G   /usr/lib/xorg/Xorg                        4MiB |
+|    1   N/A  N/A            6851      G   /usr/lib/xorg/Xorg                        4MiB |
++-----------------------------------------------------------------------------------------+
+[diag-master] Launching ddpm100_s0 (GPU 0) -> /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddpm100_s0.log
+[diag-master] CMD[ddpm100_s0]: CUDA_VISIBLE_DEVICES=0 python -u /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/diag_dp_scheduler.py --dp_ckpt /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt --mode ddpm100 --seeds 1000,1001,1002 --out_jsonl /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddpm100_s0.jsonl --min_free_vram_gb 18.0
+[diag-master] Launching ddim50_s0 (GPU 1) -> /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddim50_s0.log
+[diag-master] CMD[ddim50_s0]: CUDA_VISIBLE_DEVICES=1 python -u /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/diag_dp_scheduler.py --dp_ckpt /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt --mode ddim50 --seeds 1000,1001,1002 --out_jsonl /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddim50_s0.jsonl --min_free_vram_gb 18.0
+[diag-master] Launching ddpm100_s1 (GPU 0) -> /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddpm100_s1.log
+[diag-master] CMD[ddpm100_s1]: CUDA_VISIBLE_DEVICES=0 python -u /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/diag_dp_scheduler.py --dp_ckpt /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt --mode ddpm100 --seeds 1003,1004,1005 --out_jsonl /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddpm100_s1.jsonl --min_free_vram_gb 18.0
+[diag-master] Launching ddim50_s1 (GPU 1) -> /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddim50_s1.log
+[diag-master] CMD[ddim50_s1]: CUDA_VISIBLE_DEVICES=1 python -u /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/diag_dp_scheduler.py --dp_ckpt /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt --mode ddim50 --seeds 1003,1004,1005 --out_jsonl /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddim50_s1.jsonl --min_free_vram_gb 18.0
+[diag-master] Launching ddpm100_s2 (GPU 0) -> /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddpm100_s2.log
+[diag-master] CMD[ddpm100_s2]: CUDA_VISIBLE_DEVICES=0 python -u /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/diag_dp_scheduler.py --dp_ckpt /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt --mode ddpm100 --seeds 1006,1007 --out_jsonl /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddpm100_s2.jsonl --min_free_vram_gb 18.0
+[diag-master] Launching ddim50_s2 (GPU 1) -> /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddim50_s2.log
+[diag-master] CMD[ddim50_s2]: CUDA_VISIBLE_DEVICES=1 python -u /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/diag_dp_scheduler.py --dp_ckpt /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt --mode ddim50 --seeds 1006,1007 --out_jsonl /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddim50_s2.jsonl --min_free_vram_gb 18.0
+[diag-master] Launching ddpm100_s3 (GPU 0) -> /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddpm100_s3.log
+[diag-master] CMD[ddpm100_s3]: CUDA_VISIBLE_DEVICES=0 python -u /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/diag_dp_scheduler.py --dp_ckpt /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt --mode ddpm100 --seeds 1008,1009 --out_jsonl /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddpm100_s3.jsonl --min_free_vram_gb 18.0
+[diag-master] Launching ddim50_s3 (GPU 1) -> /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddim50_s3.log
+[diag-master] CMD[ddim50_s3]: CUDA_VISIBLE_DEVICES=1 python -u /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/diag_dp_scheduler.py --dp_ckpt /mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt --mode ddim50 --seeds 1008,1009 --out_jsonl /mnt/sda/students/yangxi/tmp/gate0_dp_sched_diag_20261226_165727/ddim50_s3.jsonl --min_free_vram_gb 18.0
+[diag-master] All 8 diagnostic shards launched. Waiting...
+[diag-master] ddpm100_s0 (GPU 0, pid=2691785) exited with rc=0 at Sat Dec 26 05:07:49 PM CST 2026
+[diag-master] ddpm100_s1 (GPU 0, pid=2692016) exited with rc=0 at Sat Dec 26 05:07:49 PM CST 2026
+[diag-master] ddpm100_s2 (GPU 0, pid=2692603) exited with rc=0 at Sat Dec 26 05:07:49 PM CST 2026
+[diag-master] ddpm100_s3 (GPU 0, pid=2693509) exited with rc=0 at Sat Dec 26 05:07:49 PM CST 2026
+[diag-master] ddim50_s0 (GPU 1, pid=2691870) exited with rc=0 at Sat Dec 26 05:08:29 PM CST 2026
+[diag-master] ddim50_s1 (GPU 1, pid=2692319) exited with rc=0 at Sat Dec 26 05:08:29 PM CST 2026
+[diag-master] ddim50_s2 (GPU 1, pid=2693009) exited with rc=0 at Sat Dec 26 05:08:29 PM CST 2026
+[diag-master] ddim50_s3 (GPU 1, pid=2694028) exited with rc=0 at Sat Dec 26 05:08:29 PM CST 2026
+[diag-master] All 8 diagnostic shards finished in 654s. RCs=0 0 0 0 0 0 0 0 FAIL=0
+[diag-master] Post-run nvidia-smi:
+Sat Dec 26 17:08:29 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 570.211.01             Driver Version: 570.211.01     CUDA Version: 12.8     |
+|-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA RTX 5880 Ada Gene...    On  |   00000000:16:00.0 Off |                  Off |
+| 30%   38C    P8             22W /  285W |      17MiB /  49140MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+|   1  NVIDIA RTX 5880 Ada Gene...    On  |   00000000:38:00.0 Off |                  Off |
+| 30%   44C    P0             76W /  285W |      18MiB /  49140MiB |     32%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+                                                                                         
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|    0   N/A  N/A            6851      G   /usr/lib/xorg/Xorg                        4MiB |
+|    1   N/A  N/A            6851      G   /usr/lib/xorg/Xorg                        4MiB |
++-----------------------------------------------------------------------------------------+
+
+=== SCHEDULER DIAGNOSTIC SUMMARY (200.ckpt, seeds 1000..1009) ===
+[DDIM-16 (baseline)] SR=6/10 (60.0%) | succ_steps: mean=405.5, median=317.0 | fail=4 | max_vram=5.157GB
+[DDIM-50 (diag)    ] SR=2/10 (20.0%) | succ_steps: mean=469.5, median=469.5 | fail=8 | max_vram=5.157GB, avg_wall_s=221.2s
+[DDPM-100 (diag)   ] SR=6/10 (60.0%) | succ_steps: mean=380.3, median=369.0 | fail=4 | max_vram=5.163GB, avg_wall_s=189.5s
+
+seed | DDIM-16 (base) | DDIM-50 (diag) | DDPM-100 (diag) | wall_ddim50 | wall_ddpm100
+1000 | True /690      | False/800      | True /387       |  247.3s     |  156.9s
+1001 | True /543      | False/800      | False/800       |  247.6s     |  267.3s
+1002 | False/800      | False/800      | False/800       |  145.7s     |  180.3s
+1003 | True /297      | True /307      | True /351       |  115.1s     |  155.6s
+1004 | True /336      | False/800      | True /431       |  254.7s     |  174.9s
+1005 | True /269      | False/800      | False/800       |  221.6s     |  215.3s
+1006 | False/800      | False/800      | True /338       |  257.5s     |  150.2s
+1007 | False/800      | False/800      | True /454       |  253.3s     |  180.1s
+1008 | False/800      | False/800      | False/800       |  259.0s     |  299.6s
+1009 | True /298      | True /632      | True /321       |  210.1s     |  114.5s

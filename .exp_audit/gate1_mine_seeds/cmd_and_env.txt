@@ -1,0 +1,17 @@
+timestamp_start=2026-12-26T17:36:52+08:00
+master_log=/mnt/sda/students/yangxi/outputs/logs/gate1_mine_seeds_20261226_173650.log
+pwd=/home/yangxi/bi_tobotwin
+python=/mnt/sda/students/yangxi/miniforge3/envs/robotwin_mvp/bin/python
+conda_env=robotwin_mvp
+HF_HUB_OFFLINE=1
+TRANSFORMERS_OFFLINE=1
+ROBOTWIN_ROOT=/mnt/sda/students/yangxi/RoboTwin
+DP_CKPT=/mnt/sda/students/yangxi/RoboTwin/XPolicyLab/policy/DP/checkpoints/handover_block_demo_clean_mvp_100_3cam-42/200.ckpt
+task=handover_block
+env_mode=demo_randomized
+max_steps=800
+concurrency=10_shards_dual_gpu (shards 0..4 on GPU 0, shards 5..9 on GPU 1, stagger=3s per GPU)
+wave1_seeds=1000..1049 (auto wave2=1050..1099, wave3=1100..1149 if valid failed < 30)
+gpu_preflight:
+0, 48503, 49140, 0
+1, 48502, 49140, 0

@@ -1,0 +1,32 @@
+The image processor of type `Qwen2VLImageProcessor` is now loaded as a fast processor by default, even if the model checkpoint was saved with a slow processor. This is a breaking change and may produce slightly different outputs. To continue using the slow processor, instantiate this class with `use_fast=False`. Note that this behavior will be extended to all models in a future release.
+`torch_dtype` is deprecated! Use `dtype` instead!
+CUDA_VISIBLE_DEVICES= 1
+HF_HOME= /mnt/sda/students/yangxi/.cache/huggingface
+HF_ENDPOINT= https://hf-mirror.com
+HF_HUB_OFFLINE= 1
+torch= 2.5.1+cu124 cuda_avail= True
+device_name= NVIDIA RTX 5880 Ada Generation
+missing pytorch3d
+Warp DeprecationWarning: The symbol `warp.torch.device_from_torch` will soon be removed from the public API. Use `warp.device_from_torch` instead.
+Captured real handover_block seed=0 rgb_head shape: (240, 320, 3) dtype: uint8
+Loading checkpoint shards:   0%|          | 0/2 [00:00<?, ?it/s]Loading checkpoint shards:  50%|█████     | 1/2 [00:02<00:02,  2.52s/it]Loading checkpoint shards: 100%|██████████| 2/2 [00:05<00:00,  2.79s/it]Loading checkpoint shards: 100%|██████████| 2/2 [00:05<00:00,  2.75s/it]
+The following generation flags are not valid and may be ignored: ['temperature']. Set `TRANSFORMERS_VERBOSITY=info` for more details.
+[LOAD_OK] load_sec=8.80s grounding_max_new_tokens=32
+[YN WARMUP] ok=True answer=True prob_yes=0.946597 latency_ms=320.44 err=None q='Is there a red vertical block resting on the table?'
+[YN STEADY_1] ok=True answer=False prob_yes=0.468791 latency_ms=75.63 err=None q='Is the robotic gripper currently holding the red block?'
+[YN STEADY_2] ok=True answer=True prob_yes=0.798187 latency_ms=77.23 err=None q='Is there a blue square target pad visible on the table?'
+[YN STEADY_3] ok=True answer=True prob_yes=0.651355 latency_ms=74.77 err=None q='Are both robotic arms clear of collisions?'
+[YN STEADY_4] ok=True answer=True prob_yes=0.7773 latency_ms=73.93 err=None q='Is the red block standing upright on the table?'
+[YN STEADY_5] ok=True answer=False prob_yes=0.320821 latency_ms=74.99 err=None q='Is the workspace table visible in the camera view?'
+[YN_SUMMARY] steady_n=5 steady_mean_ms=75.31 p95_ms=76.91 max_ms=77.23
+[G2D #1] desc='the red vertical block on the table' ok=True point_uv=(98.0, 62.0) bbox=(76.0, 5.0, 120.0, 119.0) mode=pixel latency_ms=606.09 raw='[76, 5, 120, 119]' err=None
+[G2D #2] desc='the blue square target pad on the table' ok=True point_uv=(209.0, 70.5) bbox=(187.0, 45.0, 231.0, 96.0) mode=pixel latency_ms=617.94 raw='[187, 45, 231, 96]' err=None
+[G2D #3] desc='the red block on the left side of the table' ok=True point_uv=(32.5, 89.5) bbox=(0.0, 0.0, 65.0, 179.0) mode=pixel latency_ms=524.55 raw='[0, 0, 65, 179]' err=None
+[G2D_AMBIG_OBSERVE] desc='target manipulation object' ok=False point_uv=None bbox=None latency_ms=673.64 raw='[127, 185, 200, 306]' err=PARSE_FAIL
+[G2D_TRUNC_GUARD] max_new_tokens=6 ok=False point_uv=None raw='[76, 5' err=PARSE_FAIL
+[PARSER_TRUNC_GUARD] raw='120,60,180,1' pt=None box=None err=PARSE_FAIL
+[VRAM] torch_max_allocated=2.764 GiB, torch_max_reserved=4.246 GiB
+[NVIDIA_SMI_PEAK]
+0, 13165 MiB, 35355 MiB
+1, 4968 MiB, 43552 MiB
+[ALL_CHECKS_PASSED]

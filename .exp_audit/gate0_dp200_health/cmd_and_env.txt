@@ -1,0 +1,11 @@
+﻿=== GPU ===
+0, 13165, 35355, 92
+1, 18, 48502, 0
+=== TMUX ===
+dp_train_formal: 1 windows (created Sat Dec 26 01:40:03 2026)
+=== LAST EPOCH ===
+[DP][epoch 207/800] train_loss=0.001832, val_loss=0.006166, train_action_mse=nan, peak_alloc_gb=12.381, peak_reserved_gb=12.426
+[DP][epoch 208/800] train_loss=0.001772, val_loss=0.004649, train_action_mse=nan, peak_alloc_gb=12.381, peak_reserved_gb=12.426
+[DP][epoch 209/800] train_loss=0.001865, val_loss=0.003368, train_action_mse=nan, peak_alloc_gb=12.381, peak_reserved_gb=12.426
+=== HOME SIZE ===
+2.8M	/home/yangxi/bi_tobotwin

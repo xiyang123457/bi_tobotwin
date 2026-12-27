@@ -1,0 +1,53 @@
+﻿diff --git a/recovery_mvp/system3/demo_keyframe_extractor.py b/recovery_mvp/system3/demo_keyframe_extractor.py
+index cff200e..1c85dbb 100644
+--- a/recovery_mvp/system3/demo_keyframe_extractor.py
++++ b/recovery_mvp/system3/demo_keyframe_extractor.py
+@@ -227,8 +227,23 @@ def extract_demo_keyframes_from_hdf5_dir(
+         with h5py.File(fp, "r") as f:
+             if "joint_action" in f and "vector" in f["joint_action"]:
+                 q = np.asarray(f["joint_action"]["vector"], dtype=np.float64)
+-            elif "state" in f:
++            elif "state" in f and isinstance(f["state"], h5py.Dataset):
+                 q = np.asarray(f["state"], dtype=np.float64)
++            elif "state" in f and isinstance(f["state"], h5py.Group):
++                st = f["state"]
++                req_keys = (
++                    "left_arm_joint_states",
++                    "left_ee_joint_states",
++                    "right_arm_joint_states",
++                    "right_ee_joint_states",
++                )
++                if not all(k in st for k in req_keys):
++                    raise KeyError(f"{fp} 的 state group 缺少必需本体键 {req_keys}，实际: {sorted(st.keys())}")
++                la = np.asarray(st["left_arm_joint_states"], dtype=np.float64)
++                lg = np.asarray(st["left_ee_joint_states"], dtype=np.float64).reshape(la.shape[0], -1)
++                ra = np.asarray(st["right_arm_joint_states"], dtype=np.float64)
++                rg = np.asarray(st["right_ee_joint_states"], dtype=np.float64).reshape(ra.shape[0], -1)
++                q = np.concatenate([la, lg, ra, rg], axis=-1)
+             else:
+                 raise KeyError(f"{fp} 缺少 joint_action/vector 或 state 合法本体键")
+ 
+@@ -242,13 +257,21 @@ def extract_demo_keyframes_from_hdf5_dir(
+                     if "depth" in hc:
+                         ep_item["head_depth"] = hc["depth"][:]
+                 elif "vision" in f and "cam_head" in f["vision"]:
+-                    ep_item["head_rgb"] = f["vision"]["cam_head"]["colors"][:]
++                    ch = f["vision"]["cam_head"]
++                    if "colors" in ch:
++                        ep_item["head_rgb"] = ch["colors"][:]
++                    if "depths" in ch:
++                        ep_item["head_depth"] = ch["depths"][:]
+ 
+-            # 可选读取合法本体末端位姿（endpose 为机械臂自身 FK）
++            # 可选读取合法本体末端位姿（endpose / state.left_ee_poses 均为机械臂自身 FK）
+             if "endpose" in f and "left_endpose" in f["endpose"]:
+                 le = np.asarray(f["endpose"]["left_endpose"], dtype=np.float64)
+                 if le.ndim == 2 and le.shape[1] >= 3:
+                     ep_item["ee_xyz"] = le[:, :3]
++            elif "state" in f and isinstance(f["state"], h5py.Group) and "left_ee_poses" in f["state"]:
++                le = np.asarray(f["state"]["left_ee_poses"], dtype=np.float64)
++                if le.ndim == 2 and le.shape[1] >= 3:
++                    ep_item["ee_xyz"] = le[:, :3]
+             episodes.append(ep_item)
+ 
+     return extract_demo_keyframes_from_episodes(

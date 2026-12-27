@@ -1,0 +1,9 @@
+﻿=== GPU ===
+0, 13165, 35355, 72
+1, 18, 48502, 0
+=== PROCS ===
+00000000:16:00.0, 2345808, python, 13140 MiB
+=== TMUX ===
+dp_train_formal: 1 windows (created Sat Dec 26 01:40:03 2026)
+=== HOME SIZE ===
+2.8M	/home/yangxi/bi_tobotwin

@@ -1,0 +1,79 @@
+{
+  "summary": {
+    "handover_block": {
+      "G2_static_blind_hardcut": {
+        "n_test": 20,
+        "n_ood": 0,
+        "SR": 0.0,
+        "Survival_at_30": 0.3,
+        "PeakHandoffAcc": 1865.4115,
+        "Latency_ms": 924.52,
+        "SafeAbstentionRate": null,
+        "OODCollisionRate": null,
+        "avg_steps": 204.35,
+        "max_peak_vram_gb": 8.077,
+        "playbook_sha256": [
+          "eac4799a45ae9635379dcea3d452a0e76f46f1de6abe56961e64d3af49fe95d8"
+        ],
+        "dp_ckpt_sha256": [
+          "520c02c33609401025fc8d1d6ed33e0ff4ceb43536a679d93437ac9b039f8c70"
+        ],
+        "max_steps": [
+          800
+        ]
+      },
+      "G3_calibrated_hardcut": {
+        "n_test": 20,
+        "n_ood": 0,
+        "SR": 0.0,
+        "Survival_at_30": 0.0556,
+        "PeakHandoffAcc": 1406.5024,
+        "Latency_ms": 1379.81,
+        "SafeAbstentionRate": null,
+        "OODCollisionRate": null,
+        "avg_steps": 393.7,
+        "max_peak_vram_gb": 8.194,
+        "playbook_sha256": [
+          "1cb92a5f79dae727a96722ea7f61e6b8f72100d06bc9e60fac393c028abcb578"
+        ],
+        "dp_ckpt_sha256": [
+          "520c02c33609401025fc8d1d6ed33e0ff4ceb43536a679d93437ac9b039f8c70"
+        ],
+        "max_steps": [
+          800
+        ]
+      },
+      "G4_calibrated_inpainting": {
+        "n_test": 20,
+        "n_ood": 0,
+        "SR": 0.0,
+        "Survival_at_30": 0.2105,
+        "PeakHandoffAcc": 1487.0782,
+        "Latency_ms": 1352.69,
+        "SafeAbstentionRate": null,
+        "OODCollisionRate": null,
+        "avg_steps": 399.85,
+        "max_peak_vram_gb": 8.194,
+        "playbook_sha256": [
+          "1cb92a5f79dae727a96722ea7f61e6b8f72100d06bc9e60fac393c028abcb578"
+        ],
+        "dp_ckpt_sha256": [
+          "520c02c33609401025fc8d1d6ed33e0ff4ceb43536a679d93437ac9b039f8c70"
+        ],
+        "max_steps": [
+          800
+        ]
+      }
+    }
+  },
+  "fairness_warnings": [],
+  "gate": "gate1",
+  "verdict": {
+    "verdict": "HARD_STOP",
+    "reasons": [
+      "SR(G3) - SR(G2) = +0.00% (G3=0.00%, G2=0.00%)",
+      "PeakHandoffAcc: G3=1406.5024, G4=1487.0782",
+      "Survival@30: G3=0.0556, G4=0.2105"
+    ]
+  }
+}

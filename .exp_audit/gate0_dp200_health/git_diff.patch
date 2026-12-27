@@ -1,0 +1,33 @@
+﻿=== diff -rq summary ===
+Files /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/scripts/diag_3d_grounding.py and /home/yangxi/bi_tobotwin/recovery_mvp/scripts/diag_3d_grounding.py differ
+Files /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/system1/frozen_dp_runner.py and /home/yangxi/bi_tobotwin/recovery_mvp/system1/frozen_dp_runner.py differ
+Files /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/system2/qwen3b_client.py and /home/yangxi/bi_tobotwin/recovery_mvp/system2/qwen3b_client.py differ
+=== diff -u frozen_dp_runner.py ===
+--- /mnt/sda/students/yangxi/tmp/orig_backups/gate0_recovery_mvp/system1/frozen_dp_runner.py	2026-12-26 01:33:25.000000000 +0800
++++ /home/yangxi/bi_tobotwin/recovery_mvp/system1/frozen_dp_runner.py	2026-12-26 12:47:42.772868027 +0800
+@@ -286,14 +286,23 @@
+         feat = self.policy.obs_encoder(this_nobs)
+         return feat.reshape(B, -1)
+ 
++    def _has_action_normalizer(self) -> bool:
++        norm = getattr(self.policy, "normalizer", None)
++        if norm is None:
++            return False
++        params_dict = getattr(norm, "params_dict", None)
++        if params_dict is not None:
++            return "action" in params_dict
++        return "action" in norm
++
+     def normalize_actions(self, actions_14d: np.ndarray) -> torch.Tensor:
+         t = torch.as_tensor(np.asarray(actions_14d, dtype=np.float32), device=self.device)
+-        if hasattr(self.policy, "normalizer") and "action" in self.policy.normalizer:
++        if self._has_action_normalizer():
+             return self.policy.normalizer["action"].normalize(t)
+         return t
+ 
+     def unnormalize_actions(self, nactions: torch.Tensor) -> np.ndarray:
+-        if hasattr(self.policy, "normalizer") and "action" in self.policy.normalizer:
++        if self._has_action_normalizer():
+             out = self.policy.normalizer["action"].unnormalize(nactions)
+         else:
+             out = nactions
