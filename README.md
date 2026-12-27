@@ -1,7 +1,8 @@
 # bi_tobotwin：面向黑盒冻结双臂扩散策略的恢复编译框架（IROS 2027 MVP）
 
-> **当前有效规范**：[docs/mvp_implementation_plan.md](docs/mvp_implementation_plan.md)
-> **进度与排坑记录**：[docs/experiment_progress_and_pitfalls.md](docs/experiment_progress_and_pitfalls.md)
+> **AI / 新对话快速接管入口**：请按顺序阅读 [AGENTS.md](AGENTS.md) → [EXP_LEDGER.md](EXP_LEDGER.md) → [EXP_PLAN.md](EXP_PLAN.md) → [PITFALLS.md](PITFALLS.md)
+> **完整实施计划书**：[docs/mvp_implementation_plan.md](docs/mvp_implementation_plan.md)
+> **历史 v2.0 复盘**：[docs/experiment_progress_and_pitfalls.md](docs/experiment_progress_and_pitfalls.md)
 
 ## 仓库目录总览
 

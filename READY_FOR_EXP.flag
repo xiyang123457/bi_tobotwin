@@ -1,0 +1,141 @@
+# READY_FOR_EXP.flag — Step 2–4 全量 21/21 模块已就绪（本地代码与测试完结交接信号）
+
+- **Status**: **Step 2–4 全量 21/21 模块已就绪**（3 个已有守卫/配置模块 + 18 个新增核心模块 + 17 项本地单元测试全绿）
+- **Generated At**: 2026-12-26
+- **Git Commit Hash**: `20759d1a7a6646d1423d57d0aa7b5b783f923c1c` (`20759d1`)
+- **Base Commit (Step 1.1–1.2)**: `384504371a1f3be933a2759d0c1f63e300a1f753` (`3845043`)
+- **Anti-Conflict Guarantee**: 本次严格仅在本地 `D:\experiments\bi_tobotwin` 开发与验证，**未运行 `sync_to_server04.ps1`，未对服务器 04 执行任何 SSH/GPU/tmux/远端文件操作**。待实验总控确认 Step 1.3 安全窗口后，由总控按需同步至服务器 04 即可开展 Gate 0 / Gate 1。
+
+---
+
+## 1. 本次 Commit (`20759d1`) 新增全部 19 个文件清单（18 核心模块 + 1 全链路单测）
+
+### `recovery_mvp/env_wrapper/`（3/3）
+- `recovery_mvp/env_wrapper/clean_obs_wrapper.py` — Guard 1 严格白名单 `ALLOWED_OBS_KEYS` 隔离 + 物理夹爪指尖编码器解耦 + 合法本体运动学接口（特权评估钩子严格隔离）
+- `recovery_mvp/env_wrapper/budgeted_env_wrapper.py` — Guard 2 全局唯一步数计数器（`total_steps == dp_steps + primitive_steps <= max_steps`，归零立即强停，支持轨迹回调不断流）
+- `recovery_mvp/env_wrapper/grounding_3d.py` — 5×5 像素邻域有效深度中位数 `z_med` + RoboTwin/SAPIEN OpenCV 内外参反投影（含 OpenGL 交叉核验与桌面高度纯视觉估计，失败显式返回 `DEPTH_INVALID`）
+
+### `recovery_mvp/system1/`（4/4）
+- `recovery_mvp/system1/frozen_dp_runner.py` — 强制 EMA 冻结权重、`horizon=16, n_action_steps=8, n_obs_steps=2`、三路相机 + 14D qpos、连续 `obs_buffer`、批量 `N_var=4` 多采样方差 `sigma_dp`
+- `recovery_mvp/system1/ik_safety_gate.py` — 零副作用整轨预检（关节限位裕量 `0.05 rad`、IK 残差 `<0.008 m / <0.08 rad`、桌面净空 `z >= table_z + 0.005 m`、双臂间距 `>= 0.06 m`，不可达返回 `SAFE_ABORT`）
+- `recovery_mvp/system1/universal_primitives.py` — 严格 5 个任务无关通用原语（`release_and_retreat`、`yield_to_safe`、`align_to_pose`、`push_to_region`、`grasp_target`），仅输出 `(traj [T,14], feasible)`，防持物松脱，0 任务硬编码
+- `recovery_mvp/system1/inpainting_handoff.py` — `hard_cut`（G2/G3）vs `inpainting`（G4：不断流 `obs_buffer` + 末端 `k_prefix=4` 软掩码 `[1.0, 1.0, 0.85, 0.65]` DDIM 前缀条件去噪）+ `compute_peak_handoff_acc`
+
+### `recovery_mvp/system2/`（3/3）
+- `recovery_mvp/system2/anomaly_detector.py` — 免训双源检测（Stall `W_stall=15, 0.015 rad` / Empty Grasp & Slip / DP Variance `K_var=4, N_var=4` 连续 2 次超 `tau_var` / `cooldown_steps=16`）
+- `recovery_mvp/system2/qwen3b_client.py` — 本地 4-bit `Qwen2.5-VL-3B`（支持 `bnb_nf4` & `awq_marlin`、单次前向 Y/N Logits、按需极短 2D 点/框定位，失败显式返回 `PARSE_FAIL`）
+- `recovery_mvp/system2/playbook_router.py` — 冻结 Playbook 路由、逻辑流 × 3D 符号槽绑定（`$obj_3d_xyz` / `$stage_basin_center` / `$other_arm_xyz`）、重试计数与 `SAFE_ABORT`（支持 `use_vlm=False` 消融）
+
+### `recovery_mvp/system3/`（4/4）
+- `recovery_mvp/system3/patch_validator.py` — Guard 4 Playbook Schema 强校验 + 严禁字面三维世界坐标 Linter（只允许符号占位符与任务无关物理标量范围）
+- `recovery_mvp/system3/demo_keyframe_extractor.py` — 仅从 DP 训练集演示提取合法关键帧（RGB-D + 14D qpos）与 `dp_basin_anchor` 统计
+- `recovery_mvp/system3/compiler_neon.py` — 云端 `Gemini 4 Neon (Medium)`（兼容 `GEMINI_API_KEY` / `VERTEX_API_KEY` / `GEMINI_USE_VERTEX=1`），实现 `Gen 0` 初始编译与基于校准集失败切片的 `Gen 0 -> Gen K` 增量补丁编译
+- `recovery_mvp/system3/agentchord_adapted.py` — G2 竞品基线移植（AgentChord Composer → Arranger → Conductor 三角色静态盲编，`hard_cut` + `frozen=true`，零 EmbodiChain 依赖）
+
+### `recovery_mvp/scripts/`（4/4 + 既有 `audit_anti_cheat.py`）
+- `recovery_mvp/scripts/diag_3d_grounding.py` — Gate 0 离线 20 张校准图 3D 反投影误差体检（要求 `< 2.5 cm`）
+- `recovery_mvp/scripts/run_calibration.py` — Guard 3 筛 30 必败种子切分 `10 calib / 20 test` + SHA256、G2 静态编译与仅读 `*_calib.json` 的校准冻结流水线
+- `recovery_mvp/scripts/run_eval.py` — 严格对齐 `mvp_spec_for_ai.md` 4.2 节 CLI 与 `episodes.jsonl` 字段的隔离评测入口（支持 G1 / G2 / G3 / G4 / G4_no_vlm_ablation）
+- `recovery_mvp/scripts/summarize_metrics.py` — 自动计算 `SR`、`Survival@30`、`PeakHandoffAcc`、`Latency_ms`、`SafeAbstentionRate`、公平性审计与 Gate 1 / Gate 2 `PASS / FIX / HARD_STOP` 判定
+
+### 本地验证测试（2/2）
+- `recovery_mvp/tests/test_anti_cheat_and_guards.py`（6 项）
+- `recovery_mvp/tests/test_mvp_full_pipeline.py`（11 项，覆盖 Guard 1–5、3D 精度、5 通用原语、Inpainting 连续性优于 Hard-cut、System 2/3、端到端评测与 Gate 1 判定）
+
+---
+
+## 2. 本地验收实测结果（全部通过）
+- `python -m py_compile`（`recovery_mvp/` 全部 27 个 `.py` 文件）：**0 语法错误**
+- `python recovery_mvp/scripts/audit_anti_cheat.py`：**scanned=14 files, errors=0, warnings=0**
+- `python -m pytest -v recovery_mvp/tests/`：**17 passed in 7.37s**
+
+---
+
+## 3. 待 Step 1.3 完成后由实验总控执行的 Gate 0 / Gate 1 入口命令
+
+> **同步前置提醒**：请在确认服务器 04 上 Step 1.3 无冲突后，再执行 `.\deploy\server04\sync_to_server04.ps1` 将本次 `recovery_mvp/` 同步至 `/home/yangxi/bi_tobotwin`。所有 GPU 任务启动前必须先 `pick_safe_gpu <min_gb>` 核验 GPU 0 / 1 空闲显存！
+
+### Gate 0：防作弊审计 + 3D 反投影误差体检（< 2.5 cm）+ G2 静态基线编译
+```bash
+cd /home/yangxi/bi_tobotwin
+source deploy/server04/env_server04.sh
+activate_server04_env
+
+# 1) 防作弊静态审计与全部单测
+python recovery_mvp/scripts/audit_anti_cheat.py
+pytest -q recovery_mvp/tests/
+
+# 2) 离线 20 张校准图 3D 反投影误差体检（要求 mean_error_m < 0.025）
+pick_safe_gpu 8.0
+python recovery_mvp/scripts/diag_3d_grounding.py \
+  --task handover_block \
+  --robotwin_root "${ROBOTWIN_ROOT}" \
+  --env_mode demo_randomized \
+  --num_images 20
+
+# 3) 编译并冻结头号竞品 G2（AgentChord 静态盲编，不装 EmbodiChain）
+pick_safe_gpu 6.0
+python recovery_mvp/scripts/run_calibration.py \
+  --mode compile-g2 \
+  --task handover_block \
+  --robotwin_root "${ROBOTWIN_ROOT}"
+```
+
+### Gate 1（Stage 0 单任务 `handover_block` 极简探路：10 校准 / 20 测试）
+```bash
+# 1) 用锁定三路相机 EMA 底座筛出 30 个 demo_randomized 必败种子并物理切分锁死（10 calib / 20 test）
+pick_safe_gpu 16.0
+python recovery_mvp/scripts/run_calibration.py \
+  --mode mine-seeds \
+  --task handover_block \
+  --stage 0 \
+  --robotwin_root "${ROBOTWIN_ROOT}" \
+  --dp_ckpt "<PATH_TO_LOCKED_3CAM_EMA_CKPT>"
+
+# 2) 仅在 10 个校准种子上完成 Gen 0 -> Gen K 校准并冻结 playbook_genK.json（严禁触碰 test 集）
+pick_safe_gpu 16.0
+python recovery_mvp/scripts/run_calibration.py \
+  --mode calibrate \
+  --task handover_block \
+  --stage 0 \
+  --robotwin_root "${ROBOTWIN_ROOT}" \
+  --dp_ckpt "<PATH_TO_LOCKED_3CAM_EMA_CKPT>" \
+  --raw_demo_dir "${DATASET_DIR}/robotwin_raw/demo_clean_mvp_100/handover_block/aloha_agilex" \
+  --rounds 1
+
+# 3) 在 20 个独立测试种子上依次盲测 G2 / G3 / G4（G3 与 G4 共用同一份冻结 playbook_genK.json）
+for GRP_PB in \
+  "G2_static_blind_hardcut:recovery_mvp/playbooks/handover_block/agentchord_static.json" \
+  "G3_calibrated_hardcut:recovery_mvp/playbooks/handover_block/playbook_genK.json" \
+  "G4_calibrated_inpainting:recovery_mvp/playbooks/handover_block/playbook_genK.json"; do
+  GRP="${GRP_PB%%:*}"
+  PB="${GRP_PB#*:}"
+  pick_safe_gpu 16.0
+  python recovery_mvp/scripts/run_eval.py \
+    --task handover_block \
+    --group "${GRP}" \
+    --split test \
+    --env_mode demo_randomized \
+    --playbook "${PB}" \
+    --stage0 \
+    --dp_ckpt "<PATH_TO_LOCKED_3CAM_EMA_CKPT>" \
+    --robotwin_root "${ROBOTWIN_ROOT}" \
+    --out_dir "recovery_mvp/outputs/stage0_${GRP}"
+done
+
+# 4) 自动汇总 5 项指标并输出 Gate 1 (PASS / FIX / HARD_STOP) 判定
+python recovery_mvp/scripts/summarize_metrics.py \
+  --inputs recovery_mvp/outputs/stage0_G2_static_blind_hardcut \
+           recovery_mvp/outputs/stage0_G3_calibrated_hardcut \
+           recovery_mvp/outputs/stage0_G4_calibrated_inpainting \
+  --gate gate1 \
+  --task handover_block \
+  --out_json recovery_mvp/outputs/stage0_gate1_summary.json
+```
+
+---
+
+## 4. 关键运行注意事项
+1. **共享服务器 04 红线**：仅允许 GPU 0 / 1，启动任何 GPU 命令前必查空闲显存（在线总显存稳定 `<= 15 GB`，单进程运行）；长任务务必放 `tmux`，所有大文件与输出落 `/mnt/sda/students/yangxi`。
+2. **System 3 凭证**：调用 `compile-g2` 或 `calibrate` 前，在运行端配置私有 `.env`（`chmod 600`，含 `GEMINI_API_KEY` 或 `VERTEX_API_KEY` + `GEMINI_USE_VERTEX=1`，严禁入 Git）；若服务器无法直连云端 API，可在本地 Windows 运行 `compiler_neon.py` / `agentchord_adapted.py` 后仅同步冻结 JSON。
+3. **Gate 0 量化基准**：首次在服务器 04 跑 `Qwen2.5-VL-3B` 时可对比 `--quantization awq_marlin` 与 `--quantization bnb_nf4`，按延迟 `< 100 ms` 且 3D 误差 `< 2.5 cm` 锁定配置。
