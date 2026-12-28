@@ -418,7 +418,8 @@ def run_single_episode(
     p95_lat_ms = round(float(np.percentile(s2_latencies, 95)), 2) if s2_latencies else 0.0
     prim_steps = int(budgeted_env.budget.primitive_steps)
     effective_recovery = bool(success and num_triggers > 0 and prim_steps > 0)
-    non_recovery_drift = bool(enable_recovery and success and num_triggers == 0 and prim_steps == 0)
+    is_clean_sanity = _canonical_split_name(split) == "clean_sanity"
+    non_recovery_drift = bool((not is_clean_sanity) and enable_recovery and success and num_triggers == 0 and prim_steps == 0)
 
     record = {
         "task": task_name,
