@@ -25,11 +25,11 @@ tasks:
     max_steps: 800
     verify_max_steps_against_robotwin: false
     demo_collection:
-      env_mode: "demo_clean"
+      env_mode: "clean_plus_randomized"
       num_demos: 100
       cameras: ["head_camera", "left_camera", "right_camera"]
     gate0_clean_eval:
-      env_mode: "demo_clean"
+      env_mode: "demo_randomized"
       num_seeds: 20
       min_success_rate: 0.35
       max_success_rate: 0.75

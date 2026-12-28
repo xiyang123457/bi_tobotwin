@@ -21,9 +21,9 @@
 | **服务器 04 算力与路径** | `yangxi@219.230.77.42`，仅允许 **GPU 0 / GPU 1**；单进程在线峰值显存 **`<= 15.0 GB`** | 启动前必跑 `nvidia-smi` / `pick_safe_gpu` 并显式设 `CUDA_VISIBLE_DEVICES`；数据/权重/缓存一律在 `/mnt/sda/students/yangxi`，严禁写 `/home/yangxi` 大文件或 `/mnt/nvme0n1`，严禁 `sudo` |
 | **System 3（云端离线）** | `gemini-4-neon`，`thinking_level: "MEDIUM"`，`allow_model_fallback: false` | **仅在可连外网的本地 Windows 端调用**，同步冻结 JSON 至服务器 04；严禁打印/提交 `.env` 密钥 |
 | **System 2（本地边缘）** | **`Qwen/Qwen2.5-VL-3B-Instruct`（4-bit `bnb_nf4`）**，离线加载（`HF_HUB_OFFLINE=1`） | 沿用服务器已缓存模型，**不升级 `transformers` 防破坏 `curobo`**；目标端到端平均路由延迟 **`< 100.0 ms`**；本轮不做 4B/7B/8B 消融 |
-| **System 1（阶段 0 主底座）** | **冻结 `DP3`（3D Diffusion Policy）** on **`stack_blocks_two`**（权重 100% 冻结，DDIM 扩散） | 保留现有 `FrozenDPRunner`（2D-DP）不被破坏；阶段 0 前必须验收纯 `DP3` 在目标测试域具备 **`35%–75%`** 有效 Basin |
-| **阶段 0 数据切分** | `stack_blocks_two`：**10 必败校准种子** + **20 必败独立测试种子** + **5 正常成功零误伤核验种子** | 物理隔离 JSON + SHA-256 校验；校准与规则修补严禁触碰 `test` 种子 |
-| **阶段 1 规划与副线** | 阶段 1（3 任务：15 calib / 50 test / 10 OOD 不可达）底座**待阶段 0 过关与 `RDT-1B` 摸底后人类拍板** | `RDT-1B` 本轮仅做不阻塞主线的磁盘/镜像/显存可行性短评，**严禁写 `RDT-1B` 恢复适配代码** |
+| **System 1（阶段 0 主底座）** | **冻结 `DP3`（3D Diffusion Policy）** on **`stack_blocks_two`**（用 **`demo_randomized` 或 `clean+randomized` 混合数据**训练后权重 100% 冻结，DDIM 扩散） | 严禁“仅用 `demo_clean` 训 `DP3` 再直接测满桌杂物 `demo_randomized`”导致 `~5%` 失明抖动；保留 `FrozenDPRunner`；阶段 0 前必验纯 `DP3` 在未见 `demo_randomized` 种子上具备 **`35%–75%`** 有效 Basin |
+| **阶段 0 数据切分** | `stack_blocks_two`（`demo_randomized` 全新未见种子）：**10 必败校准种子** + **20 必败独立测试种子** + **5 正常成功零误伤核验种子** | 物理隔离 JSON + SHA-256 校验；校准与规则修补严禁触碰 `test` 种子 |
+| **阶段 1 与公开 VLA 底座** | 阶段 1（3 任务：15 calib / 50 test / 10 OOD 不可达）与公开现成 VLA 底座（`cotrain_ckpt` / `RDT-1B`）**均延后至阶段 0 过关后由人类拍板** | 本轮**不折腾公开 VLA 底座、不写 `RDT-1B` 适配代码**，100% 聚焦主线闭环 |
 | **依赖版本防踩坑** | 严禁升级 `torch 2.5.1+cu124`、`bitsandbytes==0.45.5`、`numpy==1.26.4`、`transformers>=4.49,<5.0` | 防止暗升破坏 `curobo` / `pytorch3d`（见 `PITFALLS.md` #14） |
 
 ---
@@ -167,7 +167,7 @@ d:\experiments\bi_tobotwin\
   - 触发恢复交接后，通过既有 `on_handoff()` 清零振荡计数并遵守 `cooldown_steps` 保护。
 - **真实标定 `tau_var`**：
   - 废除硬编码默认占位值 `0.12`；
-  - `run_calibration.py` 新增 `--mode calibrate-tau-var`（或集成在 `mine-seeds` 前置步）：在冻结底座的合法训练演示（采样 `20` 条轨迹关键帧）上调用 `runner.sample_action_chunks(n_samples=4)`，用既有 `calibrate_tau_var_from_demos(demo_sigmas, quantile=0.95, multiplier=1.25)` 计算真实 `tau_var`，写入 `playbooks/<task>/v1_2/calibrated_detector_params.json`（连同 `ckpt_sha256` 锁定），供 `G2 / G3 / G4` 公平共享！
+  - `run_calibration.py` 新增 `--mode calibrate-tau-var`（或集成在 `mine-seeds` 前置步）：在冻结底座的合法训练演示（采样 `20` 条与底座训练同分布的合法演示关键帧）上调用 `runner.sample_action_chunks(n_samples=4)`，用既有 `calibrate_tau_var_from_demos(demo_sigmas, quantile=0.95, multiplier=1.25)` 计算真实 `tau_var`，写入 `playbooks/<task>/v1_2/calibrated_detector_params.json`（连同 `ckpt_sha256` 锁定），供 `G2 / G3 / G4` 公平共享！
 - **Playbook 兼容**：`compiler_neon.py`、`agentchord_adapted.py`、`patch_validator.py` 的合法 `anomaly_types` 白名单同步扩展为 `["stall", "oscillation", "empty_grasp", "slip", "dp_high_variance"]`。
 
 ### 3.3 主动臂关键帧锚点提取契约（`demo_keyframe_extractor.py`）
@@ -266,13 +266,13 @@ python recovery_mvp/scripts/run_eval.py \
    - `handover_block` 纯白桌面冒烟：`[1003, 1005]` 保持 **`2/2 (100%)` 成功、`0` 误触发**；`seed=1008` 验证左爪空闭（`4.1 mm`）被 `physical_veto` 在 `< 1 ms` 内拦截，**0 次持物幻觉**。
 
 ### Gate 0B：`DP3 + stack_blocks_two` 底座健康度、零特权点云审计与离线体检
-1. 核查并拉取 RoboTwin 2.0 官方 `DP3` 实现与 `stack_blocks_two` 演示数据（`VERIFY_IN_GATE_0`：核实官方 `max_steps`、相机列表、点云构建代码是否 100% 无特权掩码；所有资产存 `/mnt/sda/students/yangxi`）。
-2. 单卡（GPU 0 或 1 空闲卡，`tmux` 后台）训练并锁定一份 `DP3` 冻结权重；测试纯冻结 `DP3`（`G1`）在 `demo_clean` 与目标随机化/扰动测试域上的 20 种子原生成功率。
+1. 核查并拉取 RoboTwin 2.0 官方 `DP3` 实现与 `stack_blocks_two` 的 **`demo_randomized`（或 `clean + randomized` 混合）** 演示数据（`VERIFY_IN_GATE_0`：核实官方 `max_steps`、相机列表、点云构建代码是否 100% 无特权掩码；所有资产存 `/mnt/sda/students/yangxi`）。
+2. 单卡（GPU 0 或 1 空闲卡，`tmux` 后台）用随机化演示数据训练并锁定一份 `DP3` 冻结权重；测试纯冻结 `DP3`（`G1`）在**全新未见随机种子 `demo_randomized`** 上的 20 种子原生成功率（避免空桌训→杂物测 `~5%` 失明抖动）。
 3. 接入 `FrozenDP3Runner` 并跑通离线体检：
-   - **底座健康度门槛（硬门禁）**：目标测试域上 `G1` 原生成功率满足 **`0.35 <= SR_G1 <= 0.75`**（若 `< 0.35` 或 `> 0.75`，立刻暂停汇报人类调整底座收敛或测试扰动域）；
+   - **底座健康度门槛（硬门禁）**：在未见 `demo_randomized` 种子上 `G1` 原生成功率满足 **`0.35 <= SR_G1 <= 0.75`**（若 `< 0.35` 或 `> 0.75`，立刻暂停汇报人类调整训练演示条数/收敛步数或评测扰动强度）；
    - **3D 定位离线精度**：`diag_3d_grounding.py --task stack_blocks_two` 平均误差 **`< 0.025 m`**（零深度偷看）；
-   - **3B 延迟与显存**：`Qwen2.5-VL-3B (bnb_nf4)` + `DP3` + SAPIEN 单进程峰值显存 **`<= 15.0 GB`**，单次视觉谓词 **`< 100 ms`**，物理否决短路 **`< 1 ms`**；
-   - **副线不阻塞摸底**（仅当 GPU 1 空闲）：检查 `/mnt/sda/students/yangxi` 磁盘余量与 `RDT-1B` 镜像可达性，输出简短可行性评估。
+   - **3B 延迟与显存**：`Qwen2.5-VL-3B (bnb_nf4)` + `DP3` + SAPIEN 单进程峰值显存 **`<= 15.0 GB`**，单次视觉谓词 **`< 100 ms`**，物理否决短路 **`< 1 ms`**。
+   - *(注：公开预训练 VLA 底座如 `RDT-1B` / `cotrain_ckpt` 延后至 Gate 1 过关后再议，本阶段严禁分心摸底或写适配代码。)*
 
 ### Gate 1：阶段 0 四组严格盲测（`DP3 + stack_blocks_two`）
 1. 在目标测试域用锁定 `DP3` 筛出 30 个必败种子 + 5 个正常成功种子，物理切分锁死为 `stage0_calib.json` (10)、`stage0_test.json` (20)、`stage0_clean_sanity.json` (5)，写 SHA-256。
