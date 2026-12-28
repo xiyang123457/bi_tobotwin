@@ -1,0 +1,81 @@
+{
+  "ckpt": "/mnt/sda/students/yangxi/ckpts/dp3_xyzrgb_clean100/200.ckpt",
+  "ckpt_sha256": "2f3d4efbc9acef8a4af68393899a00bad9a2449d3d77eda7ecf4280246fb27da",
+  "dp3_action_shape": [
+    14
+  ],
+  "cuda_visible_devices": "1",
+  "hf_hub_offline": "1",
+  "elapsed_sec": 56.11,
+  "vram_after_dp3_gb": 1.305,
+  "vram_after_vlm_gb": 4.971,
+  "vram_after_sapien_gb": 7.87,
+  "vram_after_dp3_infer_gb": 7.937,
+  "peak_vram_gb": 7.956,
+  "torch_peak_alloc_gb": 4.599,
+  "torch_peak_reserved_gb": 4.791,
+  "physical_veto": {
+    "mean_ms": 0.064,
+    "max_ms": 0.16,
+    "vlm_calls_total": 0,
+    "samples_ms": [
+      0.16,
+      0.08,
+      0.06,
+      0.05,
+      0.06,
+      0.05,
+      0.04,
+      0.05,
+      0.04,
+      0.05
+    ]
+  },
+  "eval_yn_predicate": {
+    "ok_count": "10/10",
+    "mean_ms": 76.9,
+    "p95_ms": 78.45,
+    "samples_ms": [
+      78.82,
+      77.99,
+      77.26,
+      77.56,
+      77.81,
+      77.07,
+      76.15,
+      75.55,
+      75.04,
+      75.75
+    ]
+  },
+  "locate_target_2d": {
+    "ok_count": "5/5",
+    "mean_ms": 631.96,
+    "p95_ms": 635.67,
+    "samples_ms": [
+      636.02,
+      631.63,
+      629.87,
+      627.97,
+      634.29
+    ]
+  },
+  "route_dual_track_check": {
+    "safe_abort": false,
+    "rule_id": "r_reset",
+    "latency_ms": 641.91,
+    "decision_latency_ms": 0.14,
+    "grounding_2d_latency_ms": 641.77,
+    "grounding_2d_calls": 1,
+    "vlm_calls_count": 1,
+    "physical_veto_hits": 1,
+    "identity_diff_ms": 0.0
+  },
+  "pass": {
+    "vram_le_15gb": true,
+    "veto_lt_1ms": true,
+    "yn_lt_100ms": true,
+    "g2d_lt_1200ms": true,
+    "split_identity_ok": true
+  }
+}
