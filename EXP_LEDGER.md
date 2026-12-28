@@ -6,29 +6,32 @@
 
 ## 1. 当前进度快照（Current Snapshot）
 
-- **最后更新**：2026-12-28 18:40
-- **当前阶段**：**`v1.3` Gate 0A 最小增量代码实现（选项 A：`DP3-XYZRGB + stack_blocks_two demo_clean` + 双口径延迟拆账）→ 双端 `audit` / `pytest` 验收与服务器 04 环境/存量 11 条 `demo_clean` 摸底**
+- **最后更新**：2026-12-29 07:10
+- **当前阶段**：**`v1.3` Gate 0A → Gate 0B → Gate 1（`DP3-XYZRGB` + `stack_blocks_two` `demo_clean` 100 局严格盲测）全部完赛并通过 4 轮独立 `exp-auditor` 终审 → 触发 Gate 1 `HARD_STOP`（`G4 Effective_SR = 5.0% (1/20)`，其余子门禁全面达标）→ 仓库冻结等待人类拍板**
 - **Git 分支状态**：
   - `main`：严格锁死在 **`2363346`**（完整封存 `handover_block + DP v1.1` 证据与 `.exp_audit/baseline_sha256_v1_1.txt`，零改动）
   - `exp/v1.2-dp3-stack-blocks`：保留在 **`c616b5f`** 不动（含 `v1.2` 规范书、3 项通用修复、`.exp_audit/baseline_sha256_v1_2.txt` 与零特权 `FrozenDP3Runner`）
-  - 当前工作分支：**`exp/v1.3-dp3-clean`**（基于 `c616b5f` 新建，含 `v1.3` 最小增量修改；`.exp_audit/baseline_sha256_v1_3.txt` 待主控亲自锁定）
+  - 当前工作分支：**`exp/v1.3-dp3-clean`**（冻结于 Gate 1 终审归档 commit；20 项不可变资产由 `.exp_audit/gate1_locked_sha256_v1_3.txt` 双端逐字节锁定）
 - **远端服务器 04（`yangxi@219.230.77.42`）实时状态**：
-  1. **代码同步与哈希一致**：远端 `/home/yangxi/bi_tobotwin` 已同步最新 `v1.2` 代码，14 项不可变文件 `sha256sum` 与 `.exp_audit/baseline_sha256_v1_2.txt` 逐字节 `14/14` 一致；远端 `audit_anti_cheat.py` 0 err / 0 warn，`pytest` **28/28 passed**。
-  2. **GPU 与进程清零**：GPU 0 / GPU 1 均无 `yangxi` / `robotwin_mvp` 残留进程，`/mnt/sda` 余量 `2.1 TB`。
-  3. **已核实 Gate 0B 前置事实**：官方 `_eval_step_limit.yml` L46 确认 `stack_blocks_two: 800`；`camera.py` `get_pcd()` 确认 100% 源自 `head_camera` 深度反投影 + 固定框 `[[-0.6, -0.35, 0.7401], [0.6, 0.35, 2.0]]` + 1024 点 FPS（零 GT mask）；`robotwin_mvp` 环境锁定 `torch 2.5.1+cu124 / transformers 4.57.6 / bnb 0.45.5 / numpy 1.26.4 / open3d 0.18.0`，缺失 `pytorch3d`（严禁升级 `torch`）。
-- **最新锁定产物路径与哈希（`v1.2` 不可变契约：14/14 全一致）**：
-  - `v1.2` 14 项不可变基准哈希：`.exp_audit/baseline_sha256_v1_2.txt`
-  - Gate 0A 终审证据：`.exp_audit/gate0a_v1_2_smoke/`（`VERDICT: PASS`）
+  1. **代码与哈希锁死**：20/20 不可变文件（14 基础 + 3 种子 + `tau_var` + 2 冻结手册）双端 `sha256sum` 逐字节一致。
+  2. **GPU 与进程清零**：GPU 0 (`18 MiB / 48501 MiB free`)、GPU 1 (`18 MiB / 48502 MiB free`) 均空闲，无残留 `tmux`/进程。
+  3. **已产出锁定资产**：100 条纯 `demo_clean` Zarr（`/mnt/sda/students/yangxi/datasets/zarr/stack_blocks_two_demo_clean_100_dp3_xyzrgb.zarr`，31,453 帧，`max_seed=711`）；锁定 `150.ckpt`（`/mnt/sda/students/yangxi/ckpts/dp3_xyzrgb_clean100/150.ckpt`，SHA-256 `30615242...`）；Gate 1 100 局盲测日志（`/mnt/sda/students/yangxi/outputs/v1_3_stage0_stack_blocks_two_clean/`）及本地对照视频（`outputs_local/v1_3_gate1_videos/`，24 个文件）。
+- **最新锁定产物路径与哈希（`v1.3` 20/20 全一致）**：
+  - 基础 14 项哈希：`.exp_audit/baseline_sha256_v1_3.txt`；Gate 1 20 项全量哈希：`.exp_audit/gate1_locked_sha256_v1_3.txt`
+  - 基准公平性锚点：`.exp_audit/baseline_anchor_v1_3.md`
+  - 全流程独立审计证据：`.exp_audit/gate0a_v1_3/`（`PASS`）、`.exp_audit/gate0b_v1_3/`（`PASS`）、`.exp_audit/gate1_v1_3_pre_eval/`（`PASS`）、`.exp_audit/gate1_v1_3_final/`（`PASS (Audit) / HARD_STOP`）
 
-### Next Actions（等待人类拍板决定下一步路线）
-1. **`v1.1` 纯白桌面（`demo_clean` 11 种子）实测核心结论（详见 `PITFALLS.md` #26–#27）**：
-   - **门禁 1（零误伤）✅ PASS**：`[1003, 1005]` 四组全部 **`2/2 (100%)` 保持成功、`0` 次误触发**，步数与 `BaseDP` 逐帧一致（`297` / `269` 步）；对比 `v1.0`（`0/2` 全打坏）彻底根治误伤与误松爪。
-   - **门禁 2（交接平滑）⚠️ PARTIAL (`n=1`)**：仅 `seed=1008` 触发恢复与交接；`CalibInpaint` `PeakHandoffAcc=219.64 rad/s²` 较 `CalibHardCut`（`296.49 rad/s²`）下降 **`25.92%`**（距 `-30%` 差 4.1%，且 `Surv@30=0/1` vs `1/1`，样本量 `n=1` 不具统计显著性）。
-   - **门禁 3（真实救回）❌ NOT MET（有效救活 `0/9`）**：9 个失败种子中 **8/9** 全程 800 步 `num_triggers=0`（检测器漏报：`tau_var=0.12` 较 `200.ckpt` 实际 `sigma_dp~0.015–0.04` 高 ~6×、慢速徘徊逃过 `stall`），唯一触发的 `seed=1008` 重试 4 次仍 `max_retry_exceeded`。（注：`CalibInpaint` 在 `seed=1010` 的 `ok=True` 为 `trig=0, prim=0` 的跨回合状态漂移，经 `exp-auditor` 定性**严禁计为有效恢复救活**。）
-2. **待人类拍板的 3 条分支路线**：
-   - **路线 A（先攻触发盲区 `v1.2`）**：按 `mvp_spec_for_ai.md` 3.3 节公式从 `demo_clean_mvp_100` 演示真实标定 `tau_var = Q95(demo_sigma_dp) * 1.25` + 补齐阶段进展超时/低频语义心跳检测（仅基于合法观测），验证能否在纯白桌面唤醒那 8/9 静默徘徊局并真实救回 `>= 3/9`；
-   - **路线 B（换更强冻结 VLA 底座如 `π0` / `RDT-1B` 攻克 `demo_randomized`）**：解决 `200.ckpt` 在花纹随机桌面 0% 视觉全盲与窄吸引域天花板；
-   - **路线 C（A + B 并行）**：先用 1 天完成 `tau_var` 真实标定与静默徘徊触发验证纯白桌面救回上限，再无缝切换冻结 VLA 底座攻克 `demo_randomized`。
+### Next Actions（`v1.3` Gate 1 `HARD_STOP` 停机复盘，等待人类拍板）
+1. **`v1.3` Gate 1（`stack_blocks_two`, `demo_clean`, `150.ckpt`, 4 组 × 25 局 = 100 局）已证实正向结果**：
+   - **底座健康度 ✅**：`150.ckpt` 在 74 个未见 `demo_clean` 种子上达 **`48.6%` (`36/74`)**（Gate 0B 20 种子 `55.0%`），彻底消除 `demo_randomized` 84% 杂物污染；
+   - **零误伤保持率 ✅**：`G1/G2/G3/G4` 在 5 个 `clean_sanity` 种子全部 **`100% (5/5)`**，`0` 误触发；
+   - **物理一票否决与 `< 100 ms` 核心路由 ✅**：`RouteDecisionLatency` 从 `G2 = 232.38 ms` 暴降至 `G3 = 87.97 ms`、`G4 = 82.36 ms`（`-64.6%`，`< 100 ms` ✅），`Grounding2DLatency = 747.42 ms`（`< 1200 ms` ✅），单进程峰值显存 `8.11 GB`（`<= 15.0 GB` ✅）；
+   - **前缀续写平滑交接 ✅**：`PeakHandoffAcc` 由 `G2 = 498.76` → `G3 = 299.12` → `G4 = 141.37 rad/s²`（**`G4` 较 `G3` 下降 `-52.7%`**，远超 `-30%` 门禁），`Survival@30 = 100%`；
+   - **触发覆盖与规则补全 ✅**：`G3` 较 `G2` 将 `NO_MATCHING_RULE` (`11 -> 0`) 与 `IK_UNREACHABLE_SAFE_ABORT` (`6 -> 0`) 全部清零，原语执行覆盖率达 `20/20 (100%)`。
+2. **触发 `HARD_STOP` 的精确根因（详见 `PITFALLS.md` #31–#32）**：
+   - **核心瓶颈**：`Effective_SR`: `G1=0%, G2=0%, G3=0%, G4=5.0% (1/20, seed 1080)`。根因在于 `Gen 0 -> Gen 1` 校准为躲避 `IK_UNREACHABLE_SAFE_ABORT`，将 6 条规则全部退化成了**纯机械臂关节复位（`release_and_retreat + align_to_pose($stage_anchor_qpos)`）而不对被碰移的方块执行物体位姿修正（`push_to_region` / `grasp_target`）**；交回确定性冻结 `DP3-XYZRGB` 后，底座面对未复位的方块连续 3 次重复 `empty_grasp` 触发 `max_retry_exceeded`（`G3 20/20`, `G4 12/13`）。
+   - **跨回合 RNG 漂移**：`G4` 在 L1/L2 执行 `inpainting` 后自 L3(`1025`) 起出现 7 局 `non_recovery_drift_success=true`（已由 Guard 5 100% 剔除出 `Effective_SR`），需隔离 `inpainting_handoff.py` 的局部 `torch.Generator` 与进程级状态。
+3. **等待人类拍板**：严格按规范书 §5 冻结仓库、暂不启动选项 C（VLA 底座），由人类基于 `outputs_local/v1_3_gate1_videos/` 与根因分析决定下一步修复路线（见汇报决策选项）。
 
 ---
 
@@ -48,6 +51,9 @@
 | `dp_ckpt_sweep_readonly` | `v1.1` 历史扫测归档 | `2363346` (`main` 封存基线) | 2D-DP `handover_block` 20 种子原生扫测（`50.ckpt` / `100.ckpt` / `150.ckpt`） | `50.ckpt`: **10/20 (50.0%)**; `100.ckpt`: **7/20 (35.0%)**; `150.ckpt`: **9/20 (45.0%)** | **ARCHIVED** | `/mnt/sda/students/yangxi/tmp/dp_ckpt_sweep/ep{50,100,150}_{a,b}.jsonl` |
 | `gate0a_v1_2_smoke` | `v1.2` Gate 0A 冒烟与物理否决实机验收 | `95bd152` (`exp/v1.2-dp3-stack-blocks`, 14/14 不可变一致) | GPU 0 (`HF_HUB_OFFLINE=1`), `handover_block` `demo_clean`, `200.ckpt` (`520c02c3...`), `bnb_nf4`, `tau_var=0.12`；`[1003,1005]` 零误伤回归 + `seed=1008` Schema `v1.2` 物理一票否决实机核验 | 双端 `audit 0/0`, `pytest 28/28`; `[1003,1005]` **`2/2 (100%)` 成功、`0` 触发、`297/269` 步逐帧一致**、`non_recovery_drift=false`; `seed=1008` `step=119` 触发 `oscillation`+`ee_obj_far` 拦截；`step=361` 自然空爪 `4.126 mm` 触发 `empty_grasp` 被 `empty_gripper` `<1 ms` 拦截（`vlm_ask_yes_no_calls=0` 零持物幻觉；后续 `$obj_3d_xyz` 绑定调 1 次 `locate_target_2d` 耗时 `958.37 ms`）；峰值显存 `7.544 GB` | **PASS** | `.exp_audit/gate0a_v1_2_smoke/` ; `/mnt/sda/students/yangxi/outputs/logs/gate0a_v1_2_{smoke,empty_veto}.log` |
 | `v1_2_gate0b_root_cause` | `v1.2` Gate 0B 根因定案（`DP3` on `demo_randomized`） | `c616b5f` (`exp/v1.2-dp3-stack-blocks`) | `DP3-XYZRGB` (`0.245M` PointNet, 100 demos) 排雷：`normalizer['point_cloud']`、RGB `[0,1]` 通道顺序、动作切片 `full[2:8]`、EMA 权重差（`6.45e-4`）、在线 vs 离线点云 Chamfer | 零工程 Bug 已核实（在线 vs 离线 Chamfer = `0.000000 m`）；真正瓶颈：`demo_randomized` 杂物抢占 **84%** 点数（红/绿方块中位数仅 **96 / 66 点**），100 条演示下 `train_loss` 骤降至 `2e-6` 过拟合记忆背景；失败局 `b1` 被碰移 `2–5 cm`（差 `9 mm`，`L1=0.131 m` vs `0.140 m`）即触发 `empty_grasp` → 拍板切换 `v1.3` 选项 A（`demo_clean` 100 条） | **ROOT_CAUSE_LOCKED** | `docs/mvp_spec_for_ai_v1_3.md` §1.1 |
+| `gate0a_v1_3` | `v1.3` Gate 0A 最小增量与锁哈希 | `242f694` / `22fc7a4` (`exp/v1.3-dp3-clean`) | 双口径延迟拆账（`decision_latency_ms` / `grounding_2d_latency_ms`）、`use_rgb=true`、`stack_blocks_two` 切 `demo_clean`；锁定 `.exp_audit/baseline_sha256_v1_3.txt` (14/14) | 双端 `audit 0 err/0 warn`、`pytest 33/33 passed`；14/14 不可变文件逐字节一致（仅改规范授权 4 项） | **PASS** | `.exp_audit/gate0a_v1_3/` |
+| `gate0b_v1_3` | `v1.3` Gate 0B 100 `demo_clean` + `DP3-XYZRGB` 精训与体检 | `4de7002` (`exp/v1.3-dp3-clean`, 14/14 不可变一致) | 100 条纯 `demo_clean` (`max_seed=711<900`, 31,453 帧, 6D XYZRGB) 训 `200 ep` (`ckpt_every=50`)；未见 20 种子 `1000..1019` 择优 + 20 图 3D 体检 + 单进程显存/双口径延迟预检 | **`150.ckpt` `SR_G1 = 11/20 (55.0%)`**（锁定 `30615242...`），`200.ckpt` `14/20 (70.0%)`；3D 定位 `20/20` `mean_err=0.79 mm`；单进程峰值显存 `7.956 GB`；`veto=0.064 ms`, `yn p95=78.45 ms`, `g2d p95=635.67 ms` | **PASS** | `.exp_audit/gate0b_v1_3/` ; `/mnt/sda/students/yangxi/outputs/v1_3_gate0b/` |
+| `gate1_v1_3_final` | `v1.3` Gate 1 四组严格盲测（`G1/G2/G3/G4` × 25 局 = 100 局） | `b543588` (`exp/v1.3-dp3-clean`, 20/20 不可变一致) | `stack_blocks_two` `demo_clean`, `150.ckpt` (`30615242...`), `tau_var=3e-5` (`bd7c8bb9...`), `20 test + 5 clean_sanity`, `G2`: `agentchord_static.json` (`f78e021b...`), `G3/G4`: `playbook_genK.json` (`579753dc...`, 仅 10 `calib` 1 轮校准) | **G1**: `Eff_SR=0%`, `ZeroHarm=100%`, `VRAM=5.68GB`; **G2**: `Eff_SR=0%`, `Acc=498.76`, `DecLat=232.4ms`, `G2D=852.5ms`, `ZeroHarm=100%`; **G3**: `Eff_SR=0%`, `Acc=299.12`, `Surv@30=100%`, `DecLat=88.0ms`, `G2D=779.9ms`, `ZeroHarm=100%` (`20/20 max_retry`); **G4**: `Eff_SR=5.0% (1/20, seed 1080)`, `drift=7`（已剔除）, `Acc=141.37 (-52.7%)`, `Surv@30=100%`, `DecLat=82.4ms`, `G2D=747.4ms`, `ZeroHarm=100%`, `VRAM=8.11GB`, `fairness_warnings=[]` → **`HARD_STOP`** | **PASS (Audit) / HARD_STOP** | `.exp_audit/gate1_v1_3_final/` ; `outputs_local/v1_3_gate1_videos/` ; `/mnt/sda/students/yangxi/outputs/v1_3_stage0_stack_blocks_two_clean/stage0_gate1_summary.json` |
 
 ---
 

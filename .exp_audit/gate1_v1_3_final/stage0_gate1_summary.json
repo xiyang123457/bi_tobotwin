@@ -1,0 +1,163 @@
+{
+  "summary": {
+    "stack_blocks_two": {
+      "G1_base_frozen": {
+        "n_test": 20,
+        "n_ood": 0,
+        "n_clean_sanity": 5,
+        "SR": 0.0,
+        "Effective_SR": 0.0,
+        "non_recovery_drift_count": 0,
+        "Survival_at_30": null,
+        "PeakHandoffAcc": null,
+        "Latency_ms": 0.0,
+        "P95Latency_ms": 0.0,
+        "mean_route_latency_ms": 0.0,
+        "p95_route_latency_ms": 0.0,
+        "RouteDecisionLatency_ms": 0.0,
+        "P95RouteDecisionLatency_ms": 0.0,
+        "Grounding2DLatency_ms": 0.0,
+        "P95Grounding2DLatency_ms": 0.0,
+        "grounding_2d_calls_total": 0,
+        "ZeroHarmRetention": 1.0,
+        "SafeAbstentionRate": null,
+        "OODCollisionRate": null,
+        "physical_veto_hits_total": 0,
+        "vlm_calls_total": 0,
+        "avg_steps": 800.0,
+        "max_peak_vram_gb": 5.681,
+        "playbook_sha256": [],
+        "dp_ckpt_sha256": [
+          "30615242d5232c210b5e8a85ca4c675f0f9bfe05ada50b3f3134136d7877838d"
+        ],
+        "max_steps": [
+          800
+        ]
+      },
+      "G2_static_blind_hardcut": {
+        "n_test": 20,
+        "n_ood": 0,
+        "n_clean_sanity": 5,
+        "SR": 0.0,
+        "Effective_SR": 0.0,
+        "non_recovery_drift_count": 0,
+        "Survival_at_30": 1.0,
+        "PeakHandoffAcc": 498.7611,
+        "Latency_ms": 573.39,
+        "P95Latency_ms": 1100.29,
+        "mean_route_latency_ms": 573.39,
+        "p95_route_latency_ms": 1100.29,
+        "RouteDecisionLatency_ms": 232.38,
+        "P95RouteDecisionLatency_ms": 501.56,
+        "Grounding2DLatency_ms": 852.52,
+        "P95Grounding2DLatency_ms": 1101.52,
+        "grounding_2d_calls_total": 9,
+        "ZeroHarmRetention": 1.0,
+        "SafeAbstentionRate": null,
+        "OODCollisionRate": null,
+        "physical_veto_hits_total": 0,
+        "vlm_calls_total": 58,
+        "avg_steps": 354.65,
+        "max_peak_vram_gb": 8.132,
+        "playbook_sha256": [
+          "f78e021b42ffe1d44b3955c482b423966cd708a0c5e1cb95749811f4a2c0c285"
+        ],
+        "dp_ckpt_sha256": [
+          "30615242d5232c210b5e8a85ca4c675f0f9bfe05ada50b3f3134136d7877838d"
+        ],
+        "max_steps": [
+          800
+        ]
+      },
+      "G3_calib_typed_hardcut": {
+        "n_test": 20,
+        "n_ood": 0,
+        "n_clean_sanity": 5,
+        "SR": 0.0,
+        "Effective_SR": 0.0,
+        "non_recovery_drift_count": 0,
+        "Survival_at_30": 1.0,
+        "PeakHandoffAcc": 299.1184,
+        "Latency_ms": 611.28,
+        "P95Latency_ms": 1083.35,
+        "mean_route_latency_ms": 611.28,
+        "p95_route_latency_ms": 1083.35,
+        "RouteDecisionLatency_ms": 87.97,
+        "P95RouteDecisionLatency_ms": 258.81,
+        "Grounding2DLatency_ms": 779.88,
+        "P95Grounding2DLatency_ms": 961.93,
+        "grounding_2d_calls_total": 40,
+        "ZeroHarmRetention": 1.0,
+        "SafeAbstentionRate": null,
+        "OODCollisionRate": null,
+        "physical_veto_hits_total": 42,
+        "vlm_calls_total": 82,
+        "avg_steps": 569.75,
+        "max_peak_vram_gb": 8.118,
+        "playbook_sha256": [
+          "579753dc7e65e61599a61a5e5ead7bc36f6bb69b790813f2f0ba7beb09a1d26a"
+        ],
+        "dp_ckpt_sha256": [
+          "30615242d5232c210b5e8a85ca4c675f0f9bfe05ada50b3f3134136d7877838d"
+        ],
+        "max_steps": [
+          800
+        ]
+      },
+      "G4_calib_typed_inpainting": {
+        "n_test": 20,
+        "n_ood": 0,
+        "n_clean_sanity": 5,
+        "SR": 0.4,
+        "Effective_SR": 0.05,
+        "non_recovery_drift_count": 7,
+        "Survival_at_30": 1.0,
+        "PeakHandoffAcc": 141.3743,
+        "Latency_ms": 636.41,
+        "P95Latency_ms": 957.09,
+        "mean_route_latency_ms": 636.41,
+        "p95_route_latency_ms": 957.09,
+        "RouteDecisionLatency_ms": 82.36,
+        "P95RouteDecisionLatency_ms": 198.39,
+        "Grounding2DLatency_ms": 747.42,
+        "P95Grounding2DLatency_ms": 872.92,
+        "grounding_2d_calls_total": 28,
+        "ZeroHarmRetention": 1.0,
+        "SafeAbstentionRate": null,
+        "OODCollisionRate": null,
+        "physical_veto_hits_total": 28,
+        "vlm_calls_total": 54,
+        "avg_steps": 459.75,
+        "max_peak_vram_gb": 8.112,
+        "playbook_sha256": [
+          "579753dc7e65e61599a61a5e5ead7bc36f6bb69b790813f2f0ba7beb09a1d26a"
+        ],
+        "dp_ckpt_sha256": [
+          "30615242d5232c210b5e8a85ca4c675f0f9bfe05ada50b3f3134136d7877838d"
+        ],
+        "max_steps": [
+          800
+        ]
+      }
+    }
+  },
+  "fairness_warnings": [],
+  "gate": "gate1",
+  "verdict": {
+    "verdict": "HARD_STOP",
+    "reasons": [
+      "Effective_SR(G4) - Effective_SR(G2) = +5.00% (G4=5.00%, G3=0.00%, G2=0.00%)",
+      "Effective_SR(G3) - Effective_SR(G2) = +0.00%",
+      "PeakHandoffAcc: G3=299.1184, G4=141.3743",
+      "Survival@30: G3=1.0, G4=1.0",
+      "RouteDecisionLatency(G4)=82.4ms (<100.0ms=True)",
+      "Grounding2DLatency(G4)=747.4ms (<1200.0ms=True, calls=28)",
+      "TotalRouteLatency(G4): mean_route_latency_ms=636.4ms, p95_route_latency_ms=957.1ms",
+      "ZeroHarm(G4)=1.0, PeakVRAM(G4)=8.11GB"
+    ],
+    "latency_checks": {
+      "route_decision_ok": true,
+      "grounding_2d_ok": true
+    }
+  }
+}

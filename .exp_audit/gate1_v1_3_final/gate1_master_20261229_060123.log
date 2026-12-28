@@ -1,0 +1,48 @@
+=== [v1.3 Gate 1 Blind Eval] START Tue Dec 29 06:01:23 AM CST 2026 ===
+CKPT=/mnt/sda/students/yangxi/ckpts/dp3_xyzrgb_clean100/150.ckpt
+index, memory.used [MiB], memory.free [MiB], utilization.gpu [%]
+0, 18 MiB, 48501 MiB, 0 %
+1, 18 MiB, 48502 MiB, 0 %
+[Tue Dec 29 06:01:23 AM CST 2026] [G1_base_frozen] GPU=0 playbook=none START
+[Tue Dec 29 06:01:23 AM CST 2026] [G4_calib_typed_inpainting] GPU=1 playbook=recovery_mvp/playbooks/stack_blocks_two/v1_3/playbook_genK.json START
+[Tue Dec 29 06:01:23 AM CST 2026] [G3_calib_typed_hardcut] GPU=0 playbook=recovery_mvp/playbooks/stack_blocks_two/v1_3/playbook_genK.json START
+[Tue Dec 29 06:01:23 AM CST 2026] [G2_static_blind_hardcut] GPU=1 playbook=recovery_mvp/playbooks/stack_blocks_two/v1_3/agentchord_static.json START
+[Tue Dec 29 06:39:35 AM CST 2026] [G2_static_blind_hardcut] GPU=1 DONE rc_test=0 rc_sanity=0 log=/mnt/sda/students/yangxi/outputs/v1_3_stage0_stack_blocks_two_clean/G2_static_blind_hardcut_20261229_060123.log
+[Tue Dec 29 06:44:54 AM CST 2026] [G4_calib_typed_inpainting] GPU=1 DONE rc_test=0 rc_sanity=0 log=/mnt/sda/students/yangxi/outputs/v1_3_stage0_stack_blocks_two_clean/G4_calib_typed_inpainting_20261229_060123.log
+[Tue Dec 29 06:54:38 AM CST 2026] [G3_calib_typed_hardcut] GPU=0 DONE rc_test=0 rc_sanity=0 log=/mnt/sda/students/yangxi/outputs/v1_3_stage0_stack_blocks_two_clean/G3_calib_typed_hardcut_20261229_060123.log
+[Tue Dec 29 07:04:49 AM CST 2026] [G1_base_frozen] GPU=0 DONE rc_test=0 rc_sanity=0 log=/mnt/sda/students/yangxi/outputs/v1_3_stage0_stack_blocks_two_clean/G1_base_frozen_20261229_060123.log
+=== [Verify 4x25=100 episodes] Tue Dec 29 07:04:49 AM CST 2026 rc=0 ===
+[OK] G1_base_frozen: total=25 (test=20, sanity=5, 0 dup)
+[OK] G2_static_blind_hardcut: total=25 (test=20, sanity=5, 0 dup)
+[OK] G3_calib_typed_hardcut: total=25 (test=20, sanity=5, 0 dup)
+[OK] G4_calib_typed_inpainting: total=25 (test=20, sanity=5, 0 dup)
+=== [Summarize Metrics — Gate 1] Tue Dec 29 07:04:49 AM CST 2026 ===
+| Task | Group | Test N | SR | Eff_SR | Survival@30 | PeakHandoffAcc | DecLat (ms) | G2DLat (ms) | TotalLat mean/p95 (ms) | SafeAbstention | Peak VRAM (GB) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| stack_blocks_two | G1_base_frozen | 20 | 0.0% | 0.0% | - | - | 0.0 | 0.0 | 0.0/0.0 | - | 5.68 |
+| stack_blocks_two | G2_static_blind_hardcut | 20 | 0.0% | 0.0% | 100.0% | 498.76 | 232.4 | 852.5 | 573.4/1100.3 | - | 8.13 |
+| stack_blocks_two | G3_calib_typed_hardcut | 20 | 0.0% | 0.0% | 100.0% | 299.12 | 88.0 | 779.9 | 611.3/1083.3 | - | 8.12 |
+| stack_blocks_two | G4_calib_typed_inpainting | 20 | 40.0% | 5.0% | 100.0% | 141.37 | 82.4 | 747.4 | 636.4/957.1 | - | 8.11 |
+
+=== Gate Verdict ===
+{
+  "gate": "gate1",
+  "fairness_warnings": [],
+  "verdict": "HARD_STOP",
+  "reasons": [
+    "Effective_SR(G4) - Effective_SR(G2) = +5.00% (G4=5.00%, G3=0.00%, G2=0.00%)",
+    "Effective_SR(G3) - Effective_SR(G2) = +0.00%",
+    "PeakHandoffAcc: G3=299.1184, G4=141.3743",
+    "Survival@30: G3=1.0, G4=1.0",
+    "RouteDecisionLatency(G4)=82.4ms (<100.0ms=True)",
+    "Grounding2DLatency(G4)=747.4ms (<1200.0ms=True, calls=28)",
+    "TotalRouteLatency(G4): mean_route_latency_ms=636.4ms, p95_route_latency_ms=957.1ms",
+    "ZeroHarm(G4)=1.0, PeakVRAM(G4)=8.11GB"
+  ],
+  "latency_checks": {
+    "route_decision_ok": true,
+    "grounding_2d_ok": true
+  }
+}
+DONE Tue Dec 29 07:04:49 AM CST 2026 rc=0 summary=/mnt/sda/students/yangxi/outputs/v1_3_stage0_stack_blocks_two_clean/stage0_gate1_summary.json master_log=/mnt/sda/students/yangxi/outputs/v1_3_stage0_stack_blocks_two_clean/gate1_master_20261229_060123.log
+=== [v1.3 Gate 1 Blind Eval] ALL DONE Tue Dec 29 07:04:49 AM CST 2026 ===

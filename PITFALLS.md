@@ -129,3 +129,18 @@
 29. **服务器 04 `robotwin_mvp` 缺失 `pytorch3d` 与 `RoboTwin/envs/camera/camera.py` `fps()` 直接 `exit()` 坑**
     - 现象：`robotwin_mvp` 锁定 `torch 2.5.1+cu124`（防破坏 `curobo`）且未安装 `pytorch3d`；但 `camera.py` 第 39 行在无 `pytorch3d` 时调用 `fps()` 会直接 `exit()`。
     - 解法：采集 `stack_blocks_two` 演示与编写 `FrozenDP3Runner` 时，直接基于合法 `depth_head + cam_intrinsics_head + cam_extrinsics_head`（已审计 `camera.py` `get_pcd()` 零 GT mask）+ 固定工作空间框 `[[-0.6, -0.35, 0.7401], [0.6, 0.35, 2.0]]` + 纯 PyTorch GPU FPS 下采样实现 1024 点点云，严禁升级 `torch / bitsandbytes / numpy / transformers`，且严禁让 `FrozenDP3Runner` 读取未经 Guard 1B 核验的 HDF5 `demo_pointcloud`。
+
+---
+
+## 九、`v1.3` `demo_clean` Gate 0B / Gate 1 实测新发现与核心诊断（2026-12-29）
+
+30. **`DP3-XYZRGB` 单 epoch 实测耗时与 `run_calibration.py` 标定读相机内外参漏项**
+    - **Epoch 预算**：`DP3-XYZRGB`（100 demos, `bs=256`, `121 it/ep`, `262.6M` 参数）在 RTX 5880 Ada 上单 epoch 约 `20 s`，`200 epochs`（约 68 分钟）即收敛至 `train_loss ≈ 1.89e-6`（`150.ckpt` 在 74 个未见 `demo_clean` 种子达 `48.6%`，`200.ckpt` 在 20 种子达 `70.0%`）；严禁盲跑 `3000 epochs`（~17 小时且严重过拟合）。
+    - **HDF5 读参坑**：`run_calibration.py` 的 `_load_demo_clean_obs_from_hdf5_dir` 在 `elif has_vis:` 分支未读取 `intrinsic_matrix` / `extrinsics_matrix`，导致 DP3 模式下 `calibrate-tau-var` 需额外补齐内外参读取；后续解冻代码时需在脚本内补齐。
+31. **`v1.3` Gate 1 `HARD_STOP` 实测根因：校准规则退化为“纯关节复位”未修正物体位姿**
+    - **正向实锤**：在健康 `DP3-XYZRGB`（`48.6%` 原生 SR）上，本框架的感知触发、物理一票否决（`DecLat 232.4 -> 82.4 ms`）、零误伤（`100% 5/5`）、显存（`8.11 GB`）与前缀续写平滑交接（`PeakHandoffAcc 299.12 -> 141.37 rad/s²`, `-52.7%`, `Surv@30 = 100%`）已全部验证达标。
+    - **核心卡点**：`Effective_SR` 仅 `G4=5.0% (1/20, seed 1080)`、`G3=0%`、`G2=0%`。原因极其清晰：`Gen 0 -> Gen 1` 校准为了消除 `IK_UNREACHABLE_SAFE_ABORT`，把 6 条规则全部收敛成 **`release_and_retreat(L+R) + align_to_pose($stage_anchor_qpos)`**（仅复位空机械臂，根本不推回/重抓被碰移的方块）；交回确定性冻结 `DP3-XYZRGB` 后，面对仍在原失败位置的方块连续 3 次重复 `empty_grasp` 触发 `max_retry_exceeded`（`G3 20/20`, `G4 12/13`）。
+    - **方向**：算法层必须让恢复动作真正改变**物体状态**（例如修复 `push_to_region` / `grasp_target` 的 IK 可达性与推回精度，使编译器不必为躲 IK 失败而退化回纯关节复位）。
+32. **`G4` Inpainting 后跨回合 `non_recovery_drift_success=7` 现象（Guard 5 已 100% 拦截）**
+    - 现象：`G4` 在单进程连续评测 20 个 `test` 种子时，前 2 局（`1023, 1024`）执行 `inpainting` 续写后，自第 3 局（`1025`）起出现 7 局 `num_triggers=0, primitive_steps=0` 却成功完成的非恢复漂移局（`G1/G2/G3` 均为 `0`）。
+    - 原因与对策：Guard 5 已将这 7 局 100% 剔除出 `Effective_SR` 分子未造成指标虚增；后续修复需排查 `inpainting_handoff.py` DDIM 续写对全局 CUDA/Torch RNG 状态的污染，改为完全隔离的局部 `torch.Generator`（或每回合子进程隔离）。
