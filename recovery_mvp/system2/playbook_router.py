@@ -22,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from ..env_wrapper.grounding_3d import Grounding3DResult, unproject_2d_to_3d, unproject_bbox_to_3d
+from ..env_wrapper.grounding_3d import Grounding3DResult, crop_fk_ee_roi, unproject_2d_to_3d, unproject_bbox_to_3d
 from ..system3.patch_validator import assert_valid_playbook, compute_playbook_sha256
 
 _GEOM_COND_RE = re.compile(r"^\s*dist_to_basin_center\s*(>|>=|<|<=)\s*([0-9]+(?:\.[0-9]+)?)\s*$")
@@ -47,6 +47,9 @@ class RouteOutcome:
     predicate_results: dict[str, bool] = field(default_factory=dict)
     grounded_obj_xyz: np.ndarray | None = None
     error_code: str | None = None
+    vlm_calls_count: int = 0
+    physical_veto_hits: int = 0
+    veto_details: dict[str, str] = field(default_factory=dict)
 
 
 def _eval_geometry_cond(cond_str: str | None, dist_to_basin: float | None) -> bool:
@@ -81,12 +84,18 @@ class PlaybookRouter:
         use_vlm: bool = True,
         default_basin_center_xyz: np.ndarray | None = None,
         table_z: float = 0.74,
+        d_empty_default_m: float = 0.005,
+        gripper_max_stroke_m: float = 0.045,
+        fk_ee_crop_ratio: float = 0.45,
     ) -> None:
         assert_valid_playbook(playbook, require_frozen=require_frozen)
         self.playbook = copy.deepcopy(playbook)
         self.playbook_sha256 = compute_playbook_sha256(self.playbook)
         self.use_vlm = bool(use_vlm)
         self.table_z = float(table_z)
+        self.d_empty_default_m = float(d_empty_default_m)
+        self.gripper_max_stroke_m = float(gripper_max_stroke_m)
+        self.fk_ee_crop_ratio = float(fk_ee_crop_ratio)
         self.default_basin_center_xyz = (
             np.asarray([0.0, 0.05, self.table_z + 0.05], dtype=np.float64)
             if default_basin_center_xyz is None
@@ -106,6 +115,9 @@ class PlaybookRouter:
         use_vlm: bool = True,
         default_basin_center_xyz: np.ndarray | None = None,
         table_z: float = 0.74,
+        d_empty_default_m: float = 0.005,
+        gripper_max_stroke_m: float = 0.045,
+        fk_ee_crop_ratio: float = 0.45,
     ) -> "PlaybookRouter":
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         return cls(
@@ -114,6 +126,9 @@ class PlaybookRouter:
             use_vlm=use_vlm,
             default_basin_center_xyz=default_basin_center_xyz,
             table_z=table_z,
+            d_empty_default_m=d_empty_default_m,
+            gripper_max_stroke_m=gripper_max_stroke_m,
+            fk_ee_crop_ratio=fk_ee_crop_ratio,
         )
 
     def reset(self) -> None:
@@ -121,6 +136,13 @@ class PlaybookRouter:
         self.retry_counts_by_stage: dict[str, int] = {s["stage_id"]: 0 for s in self.stages}
         self._pred_cache_step: int | None = None
         self._pred_cache_values: dict[str, bool] = {}
+        self._pred_cache_veto: dict[str, str] = {}
+        self._obj_cache_step: int | None = None
+        self._obj_cache_desc: str | None = None
+        self._obj_cache_res: Grounding3DResult | None = None
+        self._obj_cache_err: str | None = None
+        self._step_vlm_calls: int = 0
+        self._step_veto_hits: int = 0
 
     @property
     def current_stage(self) -> dict[str, Any]:
@@ -196,6 +218,198 @@ class PlaybookRouter:
                 completion[pid] = False
         return completion
 
+    def _ensure_frame_cache(self, clean_obs: dict[str, Any]) -> int:
+        step_idx = int(clean_obs.get("step_idx", -1))
+        if self._pred_cache_step != step_idx:
+            self._pred_cache_step = step_idx
+            self._pred_cache_values = {}
+            self._pred_cache_veto = {}
+            self._obj_cache_step = None
+            self._obj_cache_desc = None
+            self._obj_cache_res = None
+            self._obj_cache_err = None
+            self._step_vlm_calls = 0
+            self._step_veto_hits = 0
+        return step_idx
+
+    def _gripper_width_m(self, clean_obs: dict[str, Any], arm: str) -> float:
+        key = "gripper_opening_left" if arm == "left" else "gripper_opening_right"
+        raw = float(clean_obs.get(key, 1.0))
+        return float(np.clip(raw, 0.0, 1.0) * self.gripper_max_stroke_m)
+
+    def _get_or_ground_obj_xyz(
+        self,
+        stage: dict[str, Any],
+        clean_obs: dict[str, Any],
+        vlm_client: Any | None,
+        basin_center: np.ndarray,
+    ) -> tuple[np.ndarray | None, float | None, str | None]:
+        step_idx = self._ensure_frame_cache(clean_obs)
+        target_desc = str(stage.get("target_object_description") or stage.get("description") or "target object")
+        if self._obj_cache_step == step_idx and self._obj_cache_desc == target_desc:
+            res = self._obj_cache_res
+            err = self._obj_cache_err
+            if res is not None and res.ok and res.xyz is not None:
+                return res.xyz, float(np.linalg.norm(res.xyz[:2] - basin_center[:2])), None
+            return None, None, err or "DEPTH_INVALID"
+
+        self._obj_cache_step = step_idx
+        self._obj_cache_desc = target_desc
+        if self.use_vlm and vlm_client is not None:
+            g3d, g_err = self._ground_target_object_3d(clean_obs, vlm_client, target_desc)
+            self._step_vlm_calls += 1
+            self._obj_cache_res = g3d
+            self._obj_cache_err = g_err
+            if g3d.ok and g3d.xyz is not None:
+                return g3d.xyz, float(np.linalg.norm(g3d.xyz[:2] - basin_center[:2])), None
+            return None, None, g_err or "DEPTH_INVALID"
+
+        # G4_no_vlm_ablation：关闭 3B 定位时仅用吸引域中心，不偷看真值
+        g3d = Grounding3DResult(ok=True, xyz=basin_center.copy())
+        self._obj_cache_res = g3d
+        self._obj_cache_err = None
+        return basin_center.copy(), 0.0, None
+
+    def _eval_proprio_only_predicate(
+        self,
+        pred: dict[str, Any],
+        clean_obs: dict[str, Any],
+        hold: dict[str, bool],
+    ) -> bool:
+        pcond = pred.get("proprio_cond") or {}
+        arm = str(pcond.get("arm", "left"))
+        cond = str(pcond.get("condition", "not_holding"))
+        width_m = self._gripper_width_m(clean_obs, arm)
+        if cond == "gripper_open":
+            return width_m >= self.gripper_max_stroke_m * 0.70
+        if cond == "gripper_closed_empty":
+            return (width_m < self.d_empty_default_m) and (not bool(hold.get(arm, False)))
+        if cond == "steady_holding":
+            return bool(hold.get(arm, False)) and (width_m >= self.d_empty_default_m)
+        if cond == "not_holding":
+            return not bool(hold.get(arm, False))
+        return False
+
+    def _select_vlm_view(
+        self,
+        pred: dict[str, Any],
+        clean_obs: dict[str, Any],
+    ) -> tuple[np.ndarray, np.ndarray | None, str]:
+        """按 Schema v1.2 camera / roi_mode 选择最优视角图（优先单张腕部图或 FK-ROI，零额外检测器）。"""
+        cam = str(pred.get("camera", "head_camera"))
+        roi_mode = str(pred.get("roi_mode", "full"))
+        pveto = pred.get("physical_veto") if isinstance(pred.get("physical_veto"), dict) else {}
+
+        if roi_mode == "fk_ee_crop":
+            arm = str(pveto.get("arm") or pred.get("arm") or ("right" if cam == "right_wrist" else "left"))
+            ee_key = "ee_pose_left" if arm == "left" else "ee_pose_right"
+            ee_xyz = np.asarray(clean_obs[ee_key][:3], dtype=np.float64)
+            crop, _ = crop_fk_ee_roi(
+                clean_obs["rgb_head"],
+                ee_xyz,
+                clean_obs["cam_intrinsics_head"],
+                clean_obs["cam_extrinsics_head"],
+                crop_ratio=self.fk_ee_crop_ratio,
+            )
+            if crop is not None:
+                return crop, None, f"head_camera:fk_ee_crop:{arm}"
+            return clean_obs["rgb_head"], None, "head_camera:full"
+
+        if cam == "left_wrist":
+            # v1.2 腕部单图直判，根除俯视遮挡幻觉并压低延迟
+            return clean_obs["rgb_left_wrist"], None, "left_wrist:full"
+        if cam == "right_wrist":
+            return clean_obs["rgb_right_wrist"], None, "right_wrist:full"
+        return clean_obs["rgb_head"], None, "head_camera:full"
+
+    def _eval_single_predicate(
+        self,
+        pred: dict[str, Any],
+        *,
+        stage: dict[str, Any],
+        clean_obs: dict[str, Any],
+        hold: dict[str, bool],
+        vlm_client: Any | None,
+        basin_center: np.ndarray,
+    ) -> tuple[bool | None, str | None, bool, str | None]:
+        """按 Schema v1.2 模态分流评估单条谓词。
+
+        Returns:
+            (bool_val_or_none, error_code_or_none, called_vlm, veto_reason_or_none)
+        """
+        step_idx = self._ensure_frame_cache(clean_obs)
+        pid = str(pred["pred_id"])
+        if pid in self._pred_cache_values:
+            return self._pred_cache_values[pid], None, False, self._pred_cache_veto.get(pid)
+
+        check_type = str(pred.get("check_type", "vlm_only"))
+
+        # 1. proprio_only：< 1 ms 纯本体判定，绝不调 VLM
+        if check_type == "proprio_only":
+            val = self._eval_proprio_only_predicate(pred, clean_obs, hold)
+            self._pred_cache_values[pid] = val
+            return val, None, False, None
+
+        # 2. veto_then_vlm：先 < 1 ms 空爪物理一票否决 -> 再按需合法 RGB-D 距离否决 -> 灰区才唤醒 3B
+        if check_type == "veto_then_vlm":
+            pveto = pred.get("physical_veto") or {}
+            arm = str(pveto.get("arm", "left"))
+            req_non_empty = bool(pveto.get("require_non_empty_gripper", True))
+            if req_non_empty:
+                width_m = self._gripper_width_m(clean_obs, arm)
+                if width_m < self.d_empty_default_m and not bool(hold.get(arm, False)):
+                    self._pred_cache_values[pid] = False
+                    self._pred_cache_veto[pid] = "empty_gripper"
+                    self._step_veto_hits += 1
+                    return False, None, False, "empty_gripper"
+
+            max_dist = pveto.get("max_ee_to_obj_dist_m")
+            if max_dist is not None:
+                obj_xyz, _, _ = self._get_or_ground_obj_xyz(stage, clean_obs, vlm_client, basin_center)
+                if obj_xyz is not None:
+                    ee_key = "ee_pose_left" if arm == "left" else "ee_pose_right"
+                    ee_xyz = np.asarray(clean_obs[ee_key][:3], dtype=np.float64)
+                    dist_m = float(np.linalg.norm(ee_xyz - obj_xyz))
+                    if dist_m > float(max_dist):
+                        self._pred_cache_values[pid] = False
+                        self._pred_cache_veto[pid] = "ee_obj_far"
+                        self._step_veto_hits += 1
+                        return False, None, False, "ee_obj_far"
+
+        # 3. vlm_only 或物理灰区：按 camera + roi_mode 唤醒本地 3B 单次快判
+        if not self.use_vlm or vlm_client is None:
+            return None, None, False, None
+
+        main_img, wrist_img, view_key = self._select_vlm_view(pred, clean_obs)
+        if hasattr(vlm_client, "prepare_frame_cache"):
+            try:
+                vlm_client.prepare_frame_cache(main_img, frame_id=step_idx, view_key=view_key)
+            except TypeError:
+                vlm_client.prepare_frame_cache(main_img, frame_id=step_idx)
+
+        try:
+            res = vlm_client.eval_yn_predicate(
+                main_img,
+                str(pred["question_yn"]),
+                yes_threshold=float(pred.get("yes_threshold", 0.60)),
+                wrist_image=wrist_img,
+                frame_id=step_idx,
+                view_key=view_key,
+            )
+        except TypeError:
+            res = vlm_client.eval_yn_predicate(
+                main_img,
+                str(pred["question_yn"]),
+                yes_threshold=float(pred.get("yes_threshold", 0.60)),
+                wrist_image=wrist_img,
+            )
+        self._step_vlm_calls += 1
+        if not res.ok or res.answer is None:
+            return None, (res.error_code or "PARSE_FAIL"), True, None
+        val = bool(res.answer)
+        self._pred_cache_values[pid] = val
+        return val, None, True, None
+
     def _eval_stage_predicates(
         self,
         stage: dict[str, Any],
@@ -203,40 +417,32 @@ class PlaybookRouter:
         vlm_client: Any,
         *,
         only_pred_ids: set[str] | None = None,
+        steady_hold_state: dict[str, bool] | None = None,
     ) -> tuple[dict[str, bool], str | None]:
-        step_idx = int(clean_obs.get("step_idx", -1))
-        if self._pred_cache_step != step_idx:
-            self._pred_cache_step = step_idx
-            self._pred_cache_values = {}
-
-        if hasattr(vlm_client, "prepare_frame_cache"):
-            vlm_client.prepare_frame_cache(clean_obs["rgb_head"], frame_id=step_idx)
-
+        self._ensure_frame_cache(clean_obs)
+        hold = (
+            {"left": bool(steady_hold_state.get("left", False)), "right": bool(steady_hold_state.get("right", False))}
+            if steady_hold_state is not None
+            else self._infer_steady_hold_from_obs(clean_obs)
+        )
+        basin_center = self._stage_basin_center(stage, clean_obs)
         results: dict[str, bool] = {}
         for pred in stage.get("visual_predicates", []):
             pid = str(pred["pred_id"])
             if only_pred_ids is not None and pid not in only_pred_ids:
                 continue
-            if pid in self._pred_cache_values:
-                results[pid] = self._pred_cache_values[pid]
-                continue
-            cam = str(pred.get("camera", "head_camera"))
-            wrist_img = None
-            if cam == "left_wrist":
-                wrist_img = clean_obs["rgb_left_wrist"]
-            elif cam == "right_wrist":
-                wrist_img = clean_obs["rgb_right_wrist"]
-            res = vlm_client.eval_yn_predicate(
-                clean_obs["rgb_head"],
-                str(pred["question_yn"]),
-                yes_threshold=float(pred.get("yes_threshold", 0.60)),
-                wrist_image=wrist_img,
+            val, err, _, _ = self._eval_single_predicate(
+                pred,
+                stage=stage,
+                clean_obs=clean_obs,
+                hold=hold,
+                vlm_client=vlm_client,
+                basin_center=basin_center,
             )
-            if not res.ok or res.answer is None:
-                return results, (res.error_code or "PARSE_FAIL")
-            val = bool(res.answer)
-            self._pred_cache_values[pid] = val
-            results[pid] = val
+            if err is not None:
+                return results, err
+            if val is not None:
+                results[pid] = val
         return results, None
 
     def sync_stage(
@@ -315,25 +521,40 @@ class PlaybookRouter:
             # 无训练集关键帧锚点（如静态盲编）且当前某臂已稳态持物抬离桌面 -> 离开 Stage 0 避免误松爪
             self.current_stage_idx = 1
 
-        # 2. Playbook 声明的 visual_predicates 后置完成条件推进（跨所有任务与静态/校准手册通用）
-        if eval_visual and self.use_vlm and vlm_client is not None:
+        # 2. Playbook 声明的 visual_predicates 后置完成条件惰性推进（物理否决为 False 时直接短路，0 VLM 调用）
+        if eval_visual and (self.use_vlm and vlm_client is not None):
             while self.current_stage_idx < len(self.stages) - 1:
                 st = self.stages[self.current_stage_idx]
                 comp_preds = self._infer_stage_completion_predicates(st)
                 if not comp_preds:
                     break
-                pred_vals, err = self._eval_stage_predicates(
-                    st,
-                    clean_obs,
-                    vlm_client,
-                    only_pred_ids=set(comp_preds.keys()),
-                )
-                if err is not None:
+                pred_by_id = {str(p["pred_id"]): p for p in st.get("visual_predicates", []) if isinstance(p, dict) and p.get("pred_id")}
+                basin_center = self._stage_basin_center(st, clean_obs)
+                stage_done = True
+                hit_err = False
+                for pid, expected in comp_preds.items():
+                    p_spec = pred_by_id.get(pid)
+                    if p_spec is None:
+                        stage_done = False
+                        break
+                    val, err, _, _ = self._eval_single_predicate(
+                        p_spec,
+                        stage=st,
+                        clean_obs=clean_obs,
+                        hold=hold,
+                        vlm_client=vlm_client,
+                        basin_center=basin_center,
+                    )
+                    if err is not None:
+                        hit_err = True
+                        stage_done = False
+                        break
+                    if val != expected:
+                        stage_done = False
+                        break
+                if hit_err or not stage_done:
                     break
-                if all(pred_vals.get(pid) == expected for pid, expected in comp_preds.items()):
-                    self.current_stage_idx += 1
-                else:
-                    break
+                self.current_stage_idx += 1
 
         return str(self.current_stage["stage_id"])
 
@@ -441,8 +662,12 @@ class PlaybookRouter:
         kinematics: Any | None = None,
         auto_sync_stage: bool = True,
     ) -> RouteOutcome:
-        """在异常触发后先同步阶段，再路由并绑定 3D/关节锚点槽位，记录端到端本地路由耗时（ms）。"""
+        """v1.2 惰性短路路由器：先重试超限 -> 阶段同步 -> 规则逐条惰性物理否决/按需 3B/按需反投影。"""
         t0 = time.perf_counter()
+        self._ensure_frame_cache(clean_obs)
+        vlm_calls_before = self._step_vlm_calls
+        veto_hits_before = self._step_veto_hits
+
         hold = (
             {"left": bool(steady_hold_state.get("left", False)), "right": bool(steady_hold_state.get("right", False))}
             if steady_hold_state is not None
@@ -456,62 +681,51 @@ class PlaybookRouter:
         retry_cnt = int(self.retry_counts_by_stage.get(sid, 0))
         rules = sorted(stage.get("recovery_rules", []), key=lambda r: int(r.get("priority", 50)))
 
-        # 1. 先检查纯重试超限安全中止规则（无需耗 VLM 延迟）
+        def _delta_counts() -> tuple[int, int, dict[str, str]]:
+            return (
+                int(self._step_vlm_calls - vlm_calls_before),
+                int(self._step_veto_hits - veto_hits_before),
+                dict(self._pred_cache_veto),
+            )
+
+        # 1. 先检查纯重试超限安全中止规则（0 延迟，不唤醒 VLM）
         for rule in rules:
             when = rule.get("when", {})
             if "retry_count_gte" in when and retry_cnt >= int(when["retry_count_gte"]):
                 seq = rule.get("action_sequence", [])
                 if seq and seq[0].get("primitive") == "SAFE_ABORT":
                     dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    vc, vh, vd = _delta_counts()
                     return RouteOutcome(
                         stage_id=sid,
                         rule_id=str(rule.get("rule_id")),
                         safe_abort=True,
                         abort_reason=str(seq[0].get("args", {}).get("reason", "max_retry_exceeded")),
                         latency_ms=dt_ms,
+                        vlm_calls_count=vc,
+                        physical_veto_hits=vh,
+                        veto_details=vd,
                     )
 
-        # 2. 按需调用本地 3B 评估当前阶段语义谓词（自动复用本帧 sync_stage 缓存）
-        pred_results: dict[str, bool] = {}
-        if self.use_vlm and vlm_client is not None:
-            pred_results, pred_err = self._eval_stage_predicates(stage, clean_obs, vlm_client)
-            if pred_err is not None:
-                dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                return RouteOutcome(
-                    stage_id=sid,
-                    rule_id=None,
-                    safe_abort=True,
-                    abort_reason=pred_err,
-                    latency_ms=dt_ms,
-                    error_code=pred_err,
-                )
-
-        # 3. 按需执行 2D 定位 + 5x5 深度中位数 3D 反投影（严格禁止静态兜底）
         basin_center = self._stage_basin_center(stage, clean_obs)
         anchor_qpos = self._stage_anchor_qpos(stage, clean_obs, kinematics=kinematics)
+        pred_specs = {
+            str(p["pred_id"]): p
+            for p in stage.get("visual_predicates", [])
+            if isinstance(p, dict) and p.get("pred_id")
+        }
+
+        pred_results: dict[str, bool] = {}
         obj_xyz: np.ndarray | None = None
         dist_to_basin: float | None = None
         grounding_err: str | None = None
+        hard_pred_err: str | None = None
 
-        if self._needs_obj_3d_grounding(stage, rules):
-            if self.use_vlm and vlm_client is not None:
-                target_desc = str(stage.get("target_object_description") or stage.get("description") or "target object")
-                g3d, g_err = self._ground_target_object_3d(clean_obs, vlm_client, target_desc)
-                if g3d.ok and g3d.xyz is not None:
-                    obj_xyz = g3d.xyz
-                    dist_to_basin = float(np.linalg.norm(obj_xyz[:2] - basin_center[:2]))
-                else:
-                    grounding_err = g_err or "DEPTH_INVALID"
-            else:
-                # G4_no_vlm_ablation：关闭 3B 定位时仅用吸引域中心，不偷看真值
-                obj_xyz = basin_center.copy()
-                dist_to_basin = 0.0
-
-        # 4. 按优先级匹配满足条件的恢复规则；若当前已处于后续持物阶段（stage_idx > 0 且某臂稳态持物），
-        #    优先跳过会直接松爪扔掉物体的规则（通用持物安全锁）
+        # 2. 按 priority 惰性扫描候选规则：只评估被候选规则实际引用的谓词与几何条件，先物理短路再按需调 3B
         protect_hold = self.current_stage_idx > 0 and any(hold.values())
 
         def _match_candidates(enforce_hold_lock: bool) -> dict[str, Any] | None:
+            nonlocal obj_xyz, dist_to_basin, grounding_err, hard_pred_err
             for rule in rules:
                 when = rule.get("when", {})
                 allowed_anoms = when.get("anomaly_types")
@@ -521,33 +735,93 @@ class PlaybookRouter:
                     continue
                 if "retry_count_gte" in when and not (retry_cnt >= int(when["retry_count_gte"])):
                     continue
+                if enforce_hold_lock and self._rule_drops_holding_arm(rule, hold):
+                    continue
 
-                if self.use_vlm and isinstance(when.get("predicates"), dict):
+                # 惰性评估该规则实际引用的谓词（先 proprio_only / physical_veto 短路，灰区才调 3B）
+                when_preds = when.get("predicates")
+                if isinstance(when_preds, dict) and when_preds:
                     pred_ok = True
-                    for wpid, expected_bool in when["predicates"].items():
-                        if pred_results.get(wpid) != bool(expected_bool):
+                    for wpid, expected_bool in when_preds.items():
+                        p_spec = pred_specs.get(str(wpid))
+                        if p_spec is None:
+                            pred_ok = False
+                            break
+                        ctype = str(p_spec.get("check_type", "vlm_only"))
+                        # 在 use_vlm=False 消融模式下，跳过纯视觉谓词但保留纯本体/物理否决能力
+                        if (not self.use_vlm or vlm_client is None) and ctype == "vlm_only":
+                            continue
+                        val, err, _, _ = self._eval_single_predicate(
+                            p_spec,
+                            stage=stage,
+                            clean_obs=clean_obs,
+                            hold=hold,
+                            vlm_client=vlm_client,
+                            basin_center=basin_center,
+                        )
+                        if err is not None:
+                            hard_pred_err = err
+                            return None
+                        if val is None:
+                            # use_vlm=False 且物理未否决，消融模式忽略视觉灰区
+                            continue
+                        pred_results[str(wpid)] = val
+                        if val != bool(expected_bool):
                             pred_ok = False
                             break
                     if not pred_ok:
                         continue
 
+                # 仅当该规则需要 geometry_cond 时，才惰性执行 2D 定位 + 深度反投影（本帧缓存复用）
                 if when.get("geometry_cond"):
+                    obj_xyz, dist_to_basin, g_err = self._get_or_ground_obj_xyz(stage, clean_obs, vlm_client, basin_center)
+                    if g_err is not None:
+                        grounding_err = g_err
                     if not _eval_geometry_cond(str(when["geometry_cond"]), dist_to_basin):
                         continue
-
-                if enforce_hold_lock and self._rule_drops_holding_arm(rule, hold):
-                    continue
 
                 return rule
             return None
 
         matched_rule = _match_candidates(enforce_hold_lock=protect_hold)
+        if hard_pred_err is not None:
+            dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            vc, vh, vd = _delta_counts()
+            return RouteOutcome(
+                stage_id=sid,
+                rule_id=None,
+                safe_abort=True,
+                abort_reason=hard_pred_err,
+                latency_ms=dt_ms,
+                predicate_results=pred_results,
+                error_code=hard_pred_err,
+                vlm_calls_count=vc,
+                physical_veto_hits=vh,
+                veto_details=vd,
+            )
+
         if matched_rule is None and protect_hold:
             # 兜底：若该阶段无其他可匹配规则，仍允许命中但下方强制锁死 open_gripper=False 防松爪
             matched_rule = _match_candidates(enforce_hold_lock=False)
+            if hard_pred_err is not None:
+                dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                vc, vh, vd = _delta_counts()
+                return RouteOutcome(
+                    stage_id=sid,
+                    rule_id=None,
+                    safe_abort=True,
+                    abort_reason=hard_pred_err,
+                    latency_ms=dt_ms,
+                    predicate_results=pred_results,
+                    error_code=hard_pred_err,
+                    vlm_calls_count=vc,
+                    physical_veto_hits=vh,
+                    veto_details=vd,
+                )
 
         if matched_rule is None:
             dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            vc, vh, vd = _delta_counts()
             return RouteOutcome(
                 stage_id=sid,
                 rule_id=None,
@@ -557,9 +831,23 @@ class PlaybookRouter:
                 predicate_results=pred_results,
                 grounded_obj_xyz=obj_xyz,
                 error_code=grounding_err,
+                vlm_calls_count=vc,
+                physical_veto_hits=vh,
+                veto_details=vd,
             )
 
-        # 5. 将符号占位符绑定为真实 3D 坐标或关键帧关节锚点，并执行稳态持物安全锁
+        # 3. 命中规则后，仅当动作序列确实引用 $obj_3d_xyz / $secondary_obj_3d_xyz 时才按需定位（本帧缓存复用）
+        needs_obj = any(
+            v in ("$obj_3d_xyz", "$secondary_obj_3d_xyz")
+            for st in matched_rule.get("action_sequence", [])
+            for v in (st.get("args") or {}).values()
+        )
+        if needs_obj and obj_xyz is None:
+            obj_xyz, dist_to_basin, g_err = self._get_or_ground_obj_xyz(stage, clean_obs, vlm_client, basin_center)
+            if g_err is not None:
+                grounding_err = g_err
+
+        # 4. 将符号占位符绑定为真实 3D 坐标或关键帧关节锚点，并执行稳态持物安全锁
         bound_actions: list[BoundActionStep] = []
         other_arm_grasped: set[str] = set()
         for step_spec in matched_rule["action_sequence"]:
@@ -567,6 +855,7 @@ class PlaybookRouter:
             raw_args = copy.deepcopy(step_spec.get("args") or {})
             if pname == "SAFE_ABORT":
                 dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                vc, vh, vd = _delta_counts()
                 return RouteOutcome(
                     stage_id=sid,
                     rule_id=str(matched_rule.get("rule_id")),
@@ -575,6 +864,9 @@ class PlaybookRouter:
                     latency_ms=dt_ms,
                     predicate_results=pred_results,
                     grounded_obj_xyz=obj_xyz,
+                    vlm_calls_count=vc,
+                    physical_veto_hits=vh,
+                    veto_details=vd,
                 )
 
             arm = str(raw_args.get("arm", "left"))
@@ -604,6 +896,7 @@ class PlaybookRouter:
                     if resolved is None:
                         dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                         err_c = grounding_err or "DEPTH_INVALID"
+                        vc, vh, vd = _delta_counts()
                         return RouteOutcome(
                             stage_id=sid,
                             rule_id=str(matched_rule.get("rule_id")),
@@ -613,6 +906,9 @@ class PlaybookRouter:
                             predicate_results=pred_results,
                             grounded_obj_xyz=None,
                             error_code=err_c,
+                            vlm_calls_count=vc,
+                            physical_veto_hits=vh,
+                            veto_details=vd,
                         )
                     raw_args[k] = resolved.copy()
             bound_actions.append(BoundActionStep(primitive=pname, args=raw_args))
@@ -620,6 +916,7 @@ class PlaybookRouter:
         self.retry_counts_by_stage[sid] = retry_cnt + 1
         hmode = str(override_handoff_mode or matched_rule.get("handoff_mode", "inpainting"))
         dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        vc, vh, vd = _delta_counts()
         return RouteOutcome(
             stage_id=sid,
             rule_id=str(matched_rule.get("rule_id")),
@@ -630,4 +927,7 @@ class PlaybookRouter:
             latency_ms=dt_ms,
             predicate_results=pred_results,
             grounded_obj_xyz=obj_xyz,
+            vlm_calls_count=vc,
+            physical_veto_hits=vh,
+            veto_details=vd,
         )

@@ -26,6 +26,7 @@ class StageKeyframeStats:
     reference_qpos_std_14d: list[float]
     workspace_center_offset_range_m: float
     basin_center_xyz: list[float] | None
+    active_arm: str = "left"  # "left" | "right" | "both"
     sample_rgb: np.ndarray | None = None  # HxWx3 uint8
     sample_depth_m: np.ndarray | None = None  # HxW float32
     saved_rgb_path: str | None = None
@@ -48,6 +49,7 @@ class DemoKeyframeBundle:
                     "source": "demo_keyframe_stats",
                     "keyframe_idx": kf.keyframe_idx,
                     "normalized_progress": round(kf.normalized_progress, 4),
+                    "active_arm": kf.active_arm,
                     "workspace_center_offset_range_m": round(kf.workspace_center_offset_range_m, 4),
                     "reference_qpos_mean_14d": [round(x, 5) for x in kf.reference_qpos_mean_14d],
                     "reference_qpos_std_14d": [round(x, 5) for x in kf.reference_qpos_std_14d],
@@ -109,6 +111,37 @@ def _detect_keyframe_indices(qpos_seq_tx14: np.ndarray, num_keyframes: int = 3) 
     return picked[:num_keyframes]
 
 
+def _detect_active_arm_in_window(qseq: np.ndarray, f_idx: int, half_window: int = 5) -> tuple[str, float, float]:
+    """根据合法本体轨迹在 [f_idx-5, f_idx+5] 内的关节运动量与夹爪活跃度判定该阶段主动臂。"""
+    T = int(qseq.shape[0])
+    lo = max(0, int(f_idx) - int(half_window))
+    hi = min(T, int(f_idx) + int(half_window) + 1)
+    win = qseq[lo:hi]
+    if win.shape[0] < 2:
+        l_closed = float(qseq[f_idx, 6]) < 0.5
+        r_closed = float(qseq[f_idx, 13]) < 0.5
+        if r_closed and not l_closed:
+            return "right", 0.0, 1.0
+        if l_closed and r_closed:
+            return "both", 1.0, 1.0
+        return "left", 1.0, 0.0
+
+    dq_l = float(np.sum(np.linalg.norm(np.diff(win[:, 0:6], axis=0), axis=1)))
+    dq_r = float(np.sum(np.linalg.norm(np.diff(win[:, 7:13], axis=0), axis=1)))
+    dg_l = float(np.sum(np.abs(np.diff(win[:, 6]))))
+    dg_r = float(np.sum(np.abs(np.diff(win[:, 13]))))
+    # 夹爪开合是强阶段事件信号，赋权后与关节运动量合并评估主动度
+    score_l = dq_l + 2.0 * dg_l + (0.25 if float(qseq[f_idx, 6]) < 0.35 else 0.0)
+    score_r = dq_r + 2.0 * dg_r + (0.25 if float(qseq[f_idx, 13]) < 0.35 else 0.0)
+
+    if score_l < 1e-4 and score_r < 1e-4:
+        return "left", score_l, score_r
+    ratio = min(score_l, score_r) / max(score_l, score_r, 1e-6)
+    if ratio >= 0.55 and min(score_l, score_r) >= 0.15:
+        return "both", score_l, score_r
+    return ("left" if score_l >= score_r else "right"), score_l, score_r
+
+
 def extract_demo_keyframes_from_episodes(
     episodes: Sequence[dict[str, Any]],
     *,
@@ -117,13 +150,17 @@ def extract_demo_keyframes_from_episodes(
     num_keyframes: int = 3,
     save_dir: str | Path | None = None,
 ) -> DemoKeyframeBundle:
-    """从合法演示列表提取阶段关键帧统计（每条 episode 含 qpos_14d [T,14]、可选 head_rgb [T,H,W,3]、head_depth [T,H,W]、ee_xyz [T,3]）。"""
+    """从合法演示列表提取阶段关键帧统计（v1.2 按阶段主动臂提取 basin_center_xyz 与 active_arm）。"""
     if not episodes:
         raise ValueError("episodes 为空，无法提取 DP 训练集合法关键帧")
 
     per_stage_qpos: list[list[np.ndarray]] = [[] for _ in range(num_keyframes)]
     per_stage_prog: list[list[float]] = [[] for _ in range(num_keyframes)]
-    per_stage_ee: list[list[np.ndarray]] = [[] for _ in range(num_keyframes)]
+    per_stage_left_ee: list[list[np.ndarray]] = [[] for _ in range(num_keyframes)]
+    per_stage_right_ee: list[list[np.ndarray]] = [[] for _ in range(num_keyframes)]
+    per_stage_active_ee: list[list[np.ndarray]] = [[] for _ in range(num_keyframes)]
+    per_stage_arm_scores: list[list[tuple[float, float]]] = [[] for _ in range(num_keyframes)]
+    per_stage_arm_votes: list[list[str]] = [[] for _ in range(num_keyframes)]
     rep_rgb: list[np.ndarray | None] = [None] * num_keyframes
     rep_depth: list[np.ndarray | None] = [None] * num_keyframes
 
@@ -133,15 +170,43 @@ def extract_demo_keyframes_from_episodes(
             raise ValueError(f"第 {ep_i} 条演示 qpos 维度非法: {qseq.shape}")
         T = qseq.shape[0]
         k_indices = _detect_keyframe_indices(qseq, num_keyframes=num_keyframes)
-        ee_seq = ep.get("ee_xyz")
+        left_ee_seq = ep.get("left_ee_xyz", ep.get("ee_xyz"))
+        right_ee_seq = ep.get("right_ee_xyz")
         rgb_seq = ep.get("head_rgb")
         depth_seq = ep.get("head_depth")
 
         for s_idx, f_idx in enumerate(k_indices):
             per_stage_qpos[s_idx].append(qseq[f_idx])
             per_stage_prog[s_idx].append(float(f_idx) / max(1.0, float(T - 1)))
-            if ee_seq is not None and len(ee_seq) > f_idx:
-                per_stage_ee[s_idx].append(np.asarray(ee_seq[f_idx], dtype=np.float64).reshape(3))
+            arm_vote, s_l, s_r = _detect_active_arm_in_window(qseq, f_idx, half_window=5)
+            per_stage_arm_scores[s_idx].append((s_l, s_r))
+            per_stage_arm_votes[s_idx].append(arm_vote)
+
+            l_pt = None
+            r_pt = None
+            if left_ee_seq is not None and len(left_ee_seq) > f_idx:
+                l_pt = np.asarray(left_ee_seq[f_idx], dtype=np.float64).reshape(3)
+                per_stage_left_ee[s_idx].append(l_pt)
+            if right_ee_seq is not None and len(right_ee_seq) > f_idx:
+                r_pt = np.asarray(right_ee_seq[f_idx], dtype=np.float64).reshape(3)
+                per_stage_right_ee[s_idx].append(r_pt)
+
+            if arm_vote == "right" and r_pt is not None:
+                per_stage_active_ee[s_idx].append(r_pt)
+            elif arm_vote == "both" and l_pt is not None and r_pt is not None:
+                l_closed = float(qseq[f_idx, 6]) < 0.35
+                r_closed = float(qseq[f_idx, 13]) < 0.35
+                if l_closed and not r_closed:
+                    per_stage_active_ee[s_idx].append(l_pt)
+                elif r_closed and not l_closed:
+                    per_stage_active_ee[s_idx].append(r_pt)
+                else:
+                    per_stage_active_ee[s_idx].append(0.5 * (l_pt + r_pt))
+            elif l_pt is not None:
+                per_stage_active_ee[s_idx].append(l_pt)
+            elif r_pt is not None:
+                per_stage_active_ee[s_idx].append(r_pt)
+
             if rep_rgb[s_idx] is None and rgb_seq is not None and len(rgb_seq) > f_idx:
                 rep_rgb[s_idx] = _decode_rgb_frame(rgb_seq[f_idx])
             if rep_depth[s_idx] is None and depth_seq is not None and len(depth_seq) > f_idx:
@@ -161,10 +226,29 @@ def extract_demo_keyframes_from_episodes(
         q_std = np.std(q_mat, axis=0)
         prog_mean = float(np.mean(per_stage_prog[s_idx]))
 
+        # 汇总该阶段跨演示的主动臂判定
+        mean_sl = float(np.mean([x[0] for x in per_stage_arm_scores[s_idx]]))
+        mean_sr = float(np.mean([x[1] for x in per_stage_arm_scores[s_idx]]))
+        if mean_sl < 1e-4 and mean_sr < 1e-4:
+            stage_active_arm = "left"
+        else:
+            ratio = min(mean_sl, mean_sr) / max(mean_sl, mean_sr, 1e-6)
+            if ratio >= 0.55 and min(mean_sl, mean_sr) >= 0.15:
+                stage_active_arm = "both"
+            else:
+                stage_active_arm = "left" if mean_sl >= mean_sr else "right"
+
+        # 优先采用按阶段主动臂收集的末端坐标；若阶段明确为单臂且对应侧可用，保持单臂一致性
+        chosen_ee_list = per_stage_active_ee[s_idx]
+        if stage_active_arm == "left" and per_stage_left_ee[s_idx]:
+            chosen_ee_list = per_stage_left_ee[s_idx]
+        elif stage_active_arm == "right" and per_stage_right_ee[s_idx]:
+            chosen_ee_list = per_stage_right_ee[s_idx]
+
         basin_center: list[float] | None = None
         offset_range = 0.14
-        if per_stage_ee[s_idx]:
-            ee_mat = np.stack(per_stage_ee[s_idx], axis=0)
+        if chosen_ee_list:
+            ee_mat = np.stack(chosen_ee_list, axis=0)
             center = np.mean(ee_mat, axis=0)
             basin_center = [float(x) for x in center]
             radial = np.linalg.norm(ee_mat[:, :2] - center[:2].reshape(1, 2), axis=1)
@@ -185,6 +269,7 @@ def extract_demo_keyframes_from_episodes(
                 reference_qpos_std_14d=[float(x) for x in q_std],
                 workspace_center_offset_range_m=offset_range,
                 basin_center_xyz=basin_center,
+                active_arm=stage_active_arm,
                 sample_rgb=rep_rgb[s_idx],
                 sample_depth_m=rep_depth[s_idx],
                 saved_rgb_path=saved_path,
@@ -263,15 +348,29 @@ def extract_demo_keyframes_from_hdf5_dir(
                     if "depths" in ch:
                         ep_item["head_depth"] = ch["depths"][:]
 
-            # 可选读取合法本体末端位姿（endpose / state.left_ee_poses 均为机械臂自身 FK）
-            if "endpose" in f and "left_endpose" in f["endpose"]:
-                le = np.asarray(f["endpose"]["left_endpose"], dtype=np.float64)
-                if le.ndim == 2 and le.shape[1] >= 3:
-                    ep_item["ee_xyz"] = le[:, :3]
-            elif "state" in f and isinstance(f["state"], h5py.Group) and "left_ee_poses" in f["state"]:
-                le = np.asarray(f["state"]["left_ee_poses"], dtype=np.float64)
-                if le.ndim == 2 and le.shape[1] >= 3:
-                    ep_item["ee_xyz"] = le[:, :3]
+            # 读取双臂合法本体末端位姿（endpose / state.{left,right}_ee_poses 均为机械臂自身 FK）
+            if "endpose" in f:
+                ep_g = f["endpose"]
+                if "left_endpose" in ep_g:
+                    le = np.asarray(ep_g["left_endpose"], dtype=np.float64)
+                    if le.ndim == 2 and le.shape[1] >= 3:
+                        ep_item["left_ee_xyz"] = le[:, :3]
+                        ep_item["ee_xyz"] = le[:, :3]
+                if "right_endpose" in ep_g:
+                    re_arr = np.asarray(ep_g["right_endpose"], dtype=np.float64)
+                    if re_arr.ndim == 2 and re_arr.shape[1] >= 3:
+                        ep_item["right_ee_xyz"] = re_arr[:, :3]
+            elif "state" in f and isinstance(f["state"], h5py.Group):
+                st_g = f["state"]
+                if "left_ee_poses" in st_g:
+                    le = np.asarray(st_g["left_ee_poses"], dtype=np.float64)
+                    if le.ndim == 2 and le.shape[1] >= 3:
+                        ep_item["left_ee_xyz"] = le[:, :3]
+                        ep_item["ee_xyz"] = le[:, :3]
+                if "right_ee_poses" in st_g:
+                    re_arr = np.asarray(st_g["right_ee_poses"], dtype=np.float64)
+                    if re_arr.ndim == 2 and re_arr.shape[1] >= 3:
+                        ep_item["right_ee_xyz"] = re_arr[:, :3]
             episodes.append(ep_item)
 
     return extract_demo_keyframes_from_episodes(

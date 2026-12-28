@@ -33,7 +33,7 @@ RIGHT_ARM_INDICES = (7, 8, 9, 10, 11, 12)
 @dataclass(frozen=True)
 class AnomalyEvent:
     triggered: bool
-    anomaly_type: str | None  # "stall" | "empty_grasp" | "slip" | "dp_high_variance" | None
+    anomaly_type: str | None  # "stall" | "oscillation" | "empty_grasp" | "slip" | "dp_high_variance" | None
     detail: str = ""
     metric_value: float = 0.0
 
@@ -61,6 +61,10 @@ class DualSourceAnomalyDetector:
         *,
         w_stall_steps: int = 35,
         stall_qpos_inf_rad: float = 0.015,
+        osc_window_steps: int = 35,
+        osc_min_path_len_rad: float = 0.15,
+        osc_max_efficiency: float = 0.25,
+        osc_consecutive_steps: int = 55,
         empty_grasp_streak_steps: int = 9,
         d_empty_m: float = 0.005,
         slip_drop_window_steps: int = 10,
@@ -81,6 +85,10 @@ class DualSourceAnomalyDetector:
     ) -> None:
         self.w_stall_steps = int(w_stall_steps)
         self.stall_qpos_inf_rad = float(stall_qpos_inf_rad)
+        self.osc_window_steps = max(2, int(osc_window_steps))
+        self.osc_min_path_len_rad = float(osc_min_path_len_rad)
+        self.osc_max_efficiency = float(osc_max_efficiency)
+        self.osc_consecutive_steps = max(1, int(osc_consecutive_steps))
         self.empty_grasp_streak_steps = int(empty_grasp_streak_steps)
         self.d_empty_m = float(d_empty_m)
         self.slip_drop_window_steps = int(slip_drop_window_steps)
@@ -108,6 +116,10 @@ class DualSourceAnomalyDetector:
         return cls(
             w_stall_steps=int(ad.get("w_stall_steps", 35)),
             stall_qpos_inf_rad=float(ad.get("stall_qpos_inf_rad", 0.015)),
+            osc_window_steps=int(ad.get("osc_window_steps", 35)),
+            osc_min_path_len_rad=float(ad.get("osc_min_path_len_rad", 0.15)),
+            osc_max_efficiency=float(ad.get("osc_max_efficiency", 0.25)),
+            osc_consecutive_steps=int(ad.get("osc_consecutive_steps", 55)),
             empty_grasp_streak_steps=int(ad.get("empty_grasp_streak_steps", 9)),
             d_empty_m=float(ad.get("d_empty_default_m", 0.005)),
             slip_drop_window_steps=int(ad.get("slip_drop_window_steps", 10)),
@@ -129,6 +141,8 @@ class DualSourceAnomalyDetector:
     def reset(self) -> None:
         self.cooldown_remaining: int = 0
         self._arm_qpos_hist: deque[np.ndarray] = deque(maxlen=self.w_stall_steps + 1)
+        self._osc_qpos_hist: deque[np.ndarray] = deque(maxlen=self.osc_window_steps + 1)
+        self._osc_streak: int = 0
         self._side_arm_hist: dict[str, deque[np.ndarray]] = {
             "left": deque(maxlen=self.arm_active_window_steps + 1),
             "right": deque(maxlen=self.arm_active_window_steps + 1),
@@ -154,6 +168,8 @@ class DualSourceAnomalyDetector:
         """恢复交回 DP 后重置异常滑窗并启动 cooldown_steps 冷却期（保留当前稳态持物记忆避免丢态）。"""
         self.cooldown_remaining = self.cooldown_steps
         self._arm_qpos_hist.clear()
+        self._osc_qpos_hist.clear()
+        self._osc_streak = 0
         self._side_arm_hist["left"].clear()
         self._side_arm_hist["right"].clear()
         self._active_close_attempt = {"left": False, "right": False}
@@ -231,6 +247,7 @@ class DualSourceAnomalyDetector:
         q14 = np.asarray(clean_obs["qpos_14d"], dtype=np.float64).reshape(14)
         arm_q12 = q14[list(ARM_JOINT_INDICES)]
         self._arm_qpos_hist.append(arm_q12.copy())
+        self._osc_qpos_hist.append(arm_q12.copy())
         self._side_arm_hist["left"].append(q14[list(LEFT_ARM_INDICES)].copy())
         self._side_arm_hist["right"].append(q14[list(RIGHT_ARM_INDICES)].copy())
 
@@ -355,11 +372,37 @@ class DualSourceAnomalyDetector:
             disp_inf = float(np.max(np.ptp(win, axis=0)))
             if disp_inf < self.stall_qpos_inf_rad:
                 self._arm_qpos_hist.clear()
+                self._osc_streak = 0
                 return AnomalyEvent(
                     triggered=True,
                     anomaly_type="stall",
                     detail=f"连续 {self.w_stall_steps} 步整窗关节位移 ||dq||_inf={disp_inf:.5f} rad < {self.stall_qpos_inf_rad:.4f} rad",
                     metric_value=disp_inf,
                 )
+
+        # 4. 持续低效振荡检测（v1.2 任务无关通用检测：L_t > osc_min_path_len_rad 且 D_t / L_t < osc_max_efficiency 连续达标）
+        if len(self._osc_qpos_hist) >= self.osc_window_steps + 1:
+            osc_win = np.stack(list(self._osc_qpos_hist), axis=0)
+            step_diffs = np.diff(osc_win, axis=0)
+            path_len = float(np.sum(np.linalg.norm(step_diffs, axis=1)))
+            net_disp = float(np.linalg.norm(osc_win[-1] - osc_win[0]))
+            efficiency = float(net_disp / max(path_len, 1e-6))
+            if path_len > self.osc_min_path_len_rad and efficiency < self.osc_max_efficiency:
+                self._osc_streak += 1
+                if self._osc_streak >= self.osc_consecutive_steps:
+                    streak_val = self._osc_streak
+                    self._osc_streak = 0
+                    self._osc_qpos_hist.clear()
+                    return AnomalyEvent(
+                        triggered=True,
+                        anomaly_type="oscillation",
+                        detail=(
+                            f"连续 {streak_val} 步低效徘徊振荡: path_len={path_len:.4f} rad > {self.osc_min_path_len_rad:.4f}, "
+                            f"net_disp={net_disp:.4f} rad, eff={efficiency:.4f} < {self.osc_max_efficiency:.4f}"
+                        ),
+                        metric_value=efficiency,
+                    )
+            else:
+                self._osc_streak = 0
 
         return AnomalyEvent(triggered=False, anomaly_type=None)

@@ -32,7 +32,7 @@ from recovery_mvp.system1.frozen_dp_runner import FrozenDPRunner
 from recovery_mvp.system1.ik_safety_gate import IKSafetyGate
 from recovery_mvp.system1.inpainting_handoff import HandoffController
 from recovery_mvp.system1.universal_primitives import PrimitiveContext, UniversalPrimitivePlanner
-from recovery_mvp.system2.anomaly_detector import DualSourceAnomalyDetector
+from recovery_mvp.system2.anomaly_detector import DualSourceAnomalyDetector, calibrate_tau_var_from_demos
 from recovery_mvp.system2.playbook_router import PlaybookRouter
 from recovery_mvp.system3.agentchord_adapted import AgentChordAdaptedCompiler
 from recovery_mvp.system3.compiler_neon import FailureSlice, System3Compiler
@@ -249,15 +249,166 @@ def _run_calibration_episode_collect_slice(
     return False, fslice
 
 
+def calibrate_and_save_tau_var(
+    *,
+    policy_runner: Any,
+    demo_clean_obs_sequences: Sequence[Sequence[dict[str, Any]]],
+    out_path: str | Path,
+    task_name: str,
+    policy_type: str,
+    quantile: float = 0.95,
+    multiplier: float = 1.25,
+    n_samples: int = 4,
+    frames_per_demo: int = 6,
+) -> dict[str, Any]:
+    """仅利用冻结底座的合法训练演示统计标定 tau_var，写盘并绑定 ckpt_sha256（Guard 3 零测试泄露）。"""
+    sigmas: list[float] = []
+    for ep_obs in demo_clean_obs_sequences:
+        T = len(ep_obs)
+        if T == 0:
+            continue
+        idxs = sorted(set(int(round(p * (T - 1))) for p in np.linspace(0.05, 0.90, num=max(1, frames_per_demo))))
+        policy_runner.reset_episode(ep_obs[0])
+        cur = 0
+        for target_i in idxs:
+            while cur < target_i:
+                cur += 1
+                policy_runner.push_obs(ep_obs[cur])
+            _, sig = policy_runner.sample_action_chunks(n_samples=n_samples)
+            if np.isfinite(sig):
+                sigmas.append(float(sig))
+
+    tau_var = calibrate_tau_var_from_demos(sigmas, quantile=quantile, multiplier=multiplier)
+    payload = {
+        "schema_version": "1.2",
+        "task": str(task_name),
+        "policy_type": str(policy_type),
+        "ckpt_sha256": str(policy_runner.ckpt_sha256),
+        "num_demos": len(demo_clean_obs_sequences),
+        "num_samples": len(sigmas),
+        "quantile": float(quantile),
+        "multiplier": float(multiplier),
+        "sigma_dp_median": round(float(np.median(sigmas)), 6),
+        "sigma_dp_q95": round(float(np.quantile(sigmas, quantile)), 6),
+        "tau_var": round(float(tau_var), 6),
+    }
+    p = Path(out_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return payload
+
+
+def _load_demo_clean_obs_from_hdf5_dir(
+    raw_demo_dir: str | Path,
+    *,
+    max_episodes: int = 20,
+) -> list[list[dict[str, Any]]]:
+    """从合法 demo_clean HDF5 目录读取用于 tau_var 标定的合法观测序列（零特权读取）。"""
+    import glob
+    import h5py
+    from recovery_mvp.system3.demo_keyframe_extractor import _decode_rgb_frame
+
+    demo_dir = Path(raw_demo_dir)
+    data_subdir = demo_dir / "data" if (demo_dir / "data").is_dir() else demo_dir
+    files = sorted(glob.glob(str(data_subdir / "episode_*.hdf5")))[: int(max_episodes)]
+    if not files:
+        raise FileNotFoundError(f"在 {data_subdir} 下未找到任何 episode_*.hdf5 训练演示")
+
+    seqs: list[list[dict[str, Any]]] = []
+    for fp in files:
+        with h5py.File(fp, "r") as f:
+            if "joint_action" in f and "vector" in f["joint_action"]:
+                q = np.asarray(f["joint_action"]["vector"], dtype=np.float64)
+            elif "state" in f and isinstance(f["state"], h5py.Group):
+                st = f["state"]
+                la = np.asarray(st["left_arm_joint_states"], dtype=np.float64)
+                lg = np.asarray(st["left_ee_joint_states"], dtype=np.float64).reshape(la.shape[0], -1)
+                ra = np.asarray(st["right_arm_joint_states"], dtype=np.float64)
+                rg = np.asarray(st["right_ee_joint_states"], dtype=np.float64).reshape(ra.shape[0], -1)
+                q = np.concatenate([la, lg, ra, rg], axis=-1)
+            else:
+                continue
+
+            T = int(q.shape[0])
+            # 仅抽取关键采样帧（首帧 + 6 处进度点及其前一帧以覆盖 n_obs_steps=2）加速 I/O
+            pivots = sorted(set([0] + [int(round(p * (T - 1))) for p in np.linspace(0.05, 0.90, num=6)]))
+            need_idx = sorted({max(0, i - 1) for i in pivots} | set(pivots))
+
+            has_obs = "observation" in f and "head_camera" in f["observation"]
+            has_vis = "vision" in f and "cam_head" in f["vision"]
+            ep_obs: list[dict[str, Any]] = []
+            for t in need_idx:
+                item: dict[str, Any] = {
+                    "qpos_14d": q[t],
+                    "step_idx": int(t),
+                    "max_steps": T,
+                    "gripper_opening_left": float(q[t, 6]),
+                    "gripper_opening_right": float(q[t, 13]),
+                    "ee_pose_left": np.zeros(7, dtype=np.float64),
+                    "ee_pose_right": np.zeros(7, dtype=np.float64),
+                }
+                if has_obs:
+                    ob = f["observation"]
+                    hc = ob["head_camera"]
+                    item["rgb_head"] = _decode_rgb_frame(hc["rgb"][t])
+                    if "depth" in hc:
+                        d = np.asarray(hc["depth"][t], dtype=np.float32)
+                        if np.isfinite(d).any() and float(np.nanmax(d)) > 20.0:
+                            d = d / 1000.0
+                        item["depth_head"] = d
+                    if "intrinsic_cv" in hc:
+                        item["cam_intrinsics_head"] = np.asarray(hc["intrinsic_cv"][t], dtype=np.float64)
+                    if "extrinsic_cv" in hc:
+                        item["cam_extrinsics_head"] = np.asarray(hc["extrinsic_cv"][t], dtype=np.float64)
+                    item["rgb_left_wrist"] = (
+                        _decode_rgb_frame(ob["left_camera"]["rgb"][t])
+                        if "left_camera" in ob and "rgb" in ob["left_camera"]
+                        else item["rgb_head"]
+                    )
+                    item["rgb_right_wrist"] = (
+                        _decode_rgb_frame(ob["right_camera"]["rgb"][t])
+                        if "right_camera" in ob and "rgb" in ob["right_camera"]
+                        else item["rgb_head"]
+                    )
+                elif has_vis:
+                    vis = f["vision"]
+                    ch = vis["cam_head"]
+                    item["rgb_head"] = _decode_rgb_frame(ch["colors"][t])
+                    if "depths" in ch:
+                        d = np.asarray(ch["depths"][t], dtype=np.float32)
+                        if np.isfinite(d).any() and float(np.nanmax(d)) > 20.0:
+                            d = d / 1000.0
+                        item["depth_head"] = d
+                    item["rgb_left_wrist"] = (
+                        _decode_rgb_frame(vis["cam_left_wrist"]["colors"][t])
+                        if "cam_left_wrist" in vis
+                        else item["rgb_head"]
+                    )
+                    item["rgb_right_wrist"] = (
+                        _decode_rgb_frame(vis["cam_right_wrist"]["colors"][t])
+                        if "cam_right_wrist" in vis
+                        else item["rgb_head"]
+                    )
+                if "pointcloud" in f:
+                    item["demo_pointcloud"] = np.asarray(f["pointcloud"][t], dtype=np.float32)
+                ep_obs.append(item)
+            if ep_obs:
+                seqs.append(ep_obs)
+    return seqs
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Guard 3 种子切分、AgentChord G2 编译与验证集校准脚本")
-    parser.add_argument("--mode", type=str, required=True, choices=["mine-seeds", "compile-g2", "calibrate"])
-    parser.add_argument("--task", type=str, default="handover_block")
+    parser = argparse.ArgumentParser(description="Guard 3 种子切分、tau_var 标定、AgentChord G2 编译与验证集校准脚本")
+    parser.add_argument("--mode", type=str, required=True, choices=["mine-seeds", "compile-g2", "calibrate", "calibrate-tau-var"])
+    parser.add_argument("--task", type=str, default="stack_blocks_two")
+    parser.add_argument("--policy_type", type=str, default="dp", choices=["dp", "dp3"])
     parser.add_argument("--stage", type=int, default=0, choices=[0, 1])
     parser.add_argument("--robotwin_root", type=str, required=True)
-    parser.add_argument("--dp_ckpt", type=str, default=None)
-    parser.add_argument("--raw_demo_dir", type=str, default=None, help="DP 训练 demo_clean 原始 HDF5 目录（用于合法关键帧提取）")
+    parser.add_argument("--dp_ckpt", "--ckpt", dest="dp_ckpt", type=str, default=None)
+    parser.add_argument("--raw_demo_dir", type=str, default=None, help="底座训练 demo_clean 原始 HDF5 目录（用于合法关键帧与 tau_var 标定）")
     parser.add_argument("--calib_seeds", type=str, default=None, help="已锁定的 *_calib.json 路径")
+    parser.add_argument("--detector_params", type=str, default=None, help="已标定的 calibrated_detector_params.json 路径")
+    parser.add_argument("--playbook_subdir", type=str, default="v1_2", help="手册版本子目录（默认 v1_2）")
     parser.add_argument("--vlm_model_path", type=str, default="Qwen/Qwen2.5-VL-3B-Instruct")
     parser.add_argument("--quantization", type=str, default="bnb_nf4", choices=["bnb_nf4", "awq_marlin"])
     parser.add_argument("--seed_scan_start", type=int, default=1000)
@@ -271,7 +422,7 @@ def main() -> int:
     task_name, task_info = resolve_task_name(args.task, tasks_cfg)
     max_steps = int(task_info["max_steps"])
     split_cfg = task_info["stage0_splits" if args.stage == 0 else "stage1_splits"]
-    pb_dir = REPO_ROOT / "recovery_mvp" / "playbooks" / task_name
+    pb_dir = REPO_ROOT / "recovery_mvp" / "playbooks" / task_name / args.playbook_subdir
 
     # 共享显卡硬门控
     req_vram = 6.0 if args.mode == "compile-g2" else float(args.min_free_vram_gb)
@@ -281,17 +432,60 @@ def main() -> int:
         print(f"[GPU_GUARD_BLOCKED] {exc}", file=sys.stderr)
         return 2
 
+    from recovery_mvp.scripts.run_eval import build_frozen_policy_runner, load_detector_params, reset_episode_rng
+
+    if args.mode == "calibrate-tau-var":
+        if not args.dp_ckpt or not args.raw_demo_dir:
+            raise ValueError("calibrate-tau-var 必须提供 --ckpt/--dp_ckpt 与 --raw_demo_dir")
+        runner = build_frozen_policy_runner(
+            policy_type=args.policy_type,
+            ckpt_path=args.dp_ckpt,
+            robotwin_root=args.robotwin_root,
+            constants=constants,
+            require_ema=True,
+        )
+        demo_seqs = _load_demo_clean_obs_from_hdf5_dir(args.raw_demo_dir, max_episodes=20)
+        ad_cfg = constants.get("system2", {}).get("anomaly_detector", {})
+        out_p = Path(args.detector_params) if args.detector_params else (pb_dir / "calibrated_detector_params.json")
+        res = calibrate_and_save_tau_var(
+            policy_runner=runner,
+            demo_clean_obs_sequences=demo_seqs,
+            out_path=out_p,
+            task_name=task_name,
+            policy_type=args.policy_type,
+            quantile=float(ad_cfg.get("var_demo_quantile", 0.95)),
+            multiplier=float(ad_cfg.get("var_quantile_multiplier", 1.25)),
+            n_samples=int(ad_cfg.get("n_var_samples", 4)),
+        )
+        print(f"[OK] Calibrated tau_var={res['tau_var']} (q95={res['sigma_dp_q95']}, n={res['num_samples']}) -> {out_p}")
+        return 0
+
     if args.mode == "mine-seeds":
         if not args.dp_ckpt:
-            raise ValueError("mine-seeds 必须提供 --dp_ckpt")
+            raise ValueError("mine-seeds 必须提供 --dp_ckpt/--ckpt")
         need = int(split_cfg["calib_count"]) + int(split_cfg["test_count"])
-        dp_runner = FrozenDPRunner.from_checkpoint(args.dp_ckpt, robotwin_root=args.robotwin_root, require_ema=True)
+        need_clean = int(split_cfg.get("clean_sanity_count", 0))
+        dp_runner = build_frozen_policy_runner(
+            policy_type=args.policy_type,
+            ckpt_path=args.dp_ckpt,
+            robotwin_root=args.robotwin_root,
+            constants=constants,
+            require_ema=True,
+        )
         clean_env = CleanObsWrapper(robotwin_root=args.robotwin_root, task_name=task_name, env_mode=split_cfg["env_mode"], max_steps=max_steps)
         b_env = BudgetedEnvWrapper(clean_env, max_steps=max_steps)
         failed: list[int] = []
+        succeeded: list[int] = []
         try:
             for s in range(args.seed_scan_start, args.seed_scan_start + args.max_seed_scan):
-                obs = b_env.reset(seed=s)
+                reset_episode_rng(s)
+                try:
+                    obs = b_env.reset(seed=s)
+                except Exception as exc:
+                    if type(exc).__name__ == "UnStableError":
+                        print(f"[mine-seeds] skip unstable seed={s}: {exc}")
+                        continue
+                    raise
                 hooks = clean_env.get_privileged_eval_hooks()
                 dp_runner.reset_episode(obs)
                 first = True
@@ -305,10 +499,15 @@ def main() -> int:
                         break
                     if exhausted:
                         break
-                if not ok:
-                    failed.append(s)
-                    print(f"[mine-seeds] found failure seed={s} ({len(failed)}/{need})")
-                if len(failed) >= need:
+                if ok:
+                    if len(succeeded) < need_clean:
+                        succeeded.append(s)
+                        print(f"[mine-seeds] found clean_sanity seed={s} ({len(succeeded)}/{need_clean})")
+                else:
+                    if len(failed) < need:
+                        failed.append(s)
+                        print(f"[mine-seeds] found failure seed={s} ({len(failed)}/{need})")
+                if len(failed) >= need and len(succeeded) >= need_clean:
                     break
         finally:
             b_env.close()
@@ -326,6 +525,17 @@ def main() -> int:
             ood_seeds=ood_seeds,
             ood_path=ood_path,
         )
+        if need_clean > 0 and split_cfg.get("clean_sanity_file"):
+            assert set(succeeded).isdisjoint(set(c_doc["seeds"])) and set(succeeded).isdisjoint(set(t_doc["seeds"]))
+            s_doc = save_seed_manifest(
+                REPO_ROOT / split_cfg["clean_sanity_file"],
+                task=task_name,
+                split="clean_sanity",
+                env_mode=split_cfg["env_mode"],
+                seeds=succeeded[:need_clean],
+                readonly=True,
+            )
+            print(f"[OK] Locked clean_sanity ({s_doc['count']}, sha={s_doc['sha256'][:12]})")
         print(f"[OK] Locked calib ({c_doc['count']}, sha={c_doc['sha256'][:12]}) & test ({t_doc['count']}, sha={t_doc['sha256'][:12]})")
         return 0
 
@@ -382,9 +592,18 @@ def main() -> int:
 
     from recovery_mvp.system2.qwen3b_client import Qwen3BClient
 
-    dp_runner = FrozenDPRunner.from_checkpoint(args.dp_ckpt, robotwin_root=args.robotwin_root, require_ema=True)
+    dp_runner = build_frozen_policy_runner(
+        policy_type=args.policy_type,
+        ckpt_path=args.dp_ckpt,
+        robotwin_root=args.robotwin_root,
+        constants=constants,
+        require_ema=True,
+    )
+    tau_var_val = None
+    if args.detector_params:
+        tau_var_val = float(load_detector_params(args.detector_params, expected_ckpt_sha256=dp_runner.ckpt_sha256)["tau_var"])
     vlm = Qwen3BClient(model_id=args.vlm_model_path, quantization=args.quantization, lazy_load=False)
-    detector = DualSourceAnomalyDetector.from_constants(constants)
+    detector = DualSourceAnomalyDetector.from_constants(constants, tau_var=tau_var_val)
     ik_gate = IKSafetyGate(calibration=constants["robot_calibration"], gate_cfg=constants["system1"]["ik_safety_gate"])
     prim_planner = UniversalPrimitivePlanner()
     handoff_ctrl = HandoffController(

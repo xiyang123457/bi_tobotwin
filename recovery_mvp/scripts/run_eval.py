@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -39,11 +41,84 @@ from recovery_mvp.vram_guard import GPUGuardError, VRAMMonitor, enforce_gpu_pref
 
 VALID_GROUPS = (
     "G1_frozen_dp",
+    "G1_base_frozen",
     "G2_static_blind_hardcut",
     "G3_calibrated_hardcut",
+    "G3_calib_typed_hardcut",
     "G4_calibrated_inpainting",
+    "G4_calib_typed_inpainting",
     "G4_no_vlm_ablation",
 )
+
+VALID_EVAL_SPLITS = (
+    "test",
+    "stage0_test",
+    "clean_sanity",
+    "stage0_clean_sanity",
+    "ood_unreachable",
+)
+
+
+def reset_episode_rng(seed: int) -> None:
+    """Guard 5 (v1.2): 每回合严格重置 Python / NumPy / PyTorch / CUDA 随机种子，杜绝跨回合漂移。"""
+    s = int(seed)
+    random.seed(s)
+    np.random.seed(s)
+    torch.manual_seed(s)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(s)
+
+
+def _canonical_split_name(split: str) -> str:
+    s = str(split).strip().lower()
+    if s in ("stage0_test", "test"):
+        return "test"
+    if s in ("stage0_clean_sanity", "clean_sanity"):
+        return "clean_sanity"
+    return s
+
+
+def load_detector_params(
+    params_path: str | Path,
+    *,
+    expected_ckpt_sha256: str | None = None,
+) -> dict[str, Any]:
+    """加载演示集真实标定的 detector 参数并核验权重哈希一致。"""
+    p = Path(params_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"calibrated_detector_params.json 不存在: {p}")
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    if "tau_var" not in doc or not np.isfinite(float(doc["tau_var"])):
+        raise ValueError(f"非法 detector_params 文件（缺少有效 tau_var）: {p}")
+    if expected_ckpt_sha256 and doc.get("ckpt_sha256") and str(doc["ckpt_sha256"]) != str(expected_ckpt_sha256):
+        raise ValueError(
+            f"detector_params 权重哈希不匹配: file={doc.get('ckpt_sha256')}, actual={expected_ckpt_sha256}"
+        )
+    return doc
+
+
+def build_frozen_policy_runner(
+    *,
+    policy_type: str,
+    ckpt_path: str | Path,
+    robotwin_root: str | Path,
+    constants: dict[str, Any],
+    require_ema: bool = True,
+) -> Any:
+    ptype = str(policy_type).strip().lower()
+    if ptype == "dp":
+        return FrozenDPRunner.from_checkpoint(ckpt_path, robotwin_root=robotwin_root, require_ema=require_ema)
+    if ptype == "dp3":
+        from recovery_mvp.system1.frozen_dp3_runner import FrozenDP3Runner
+
+        dp3_cfg = constants.get("system1", {}).get("dp3", {})
+        return FrozenDP3Runner.from_checkpoint(
+            ckpt_path,
+            robotwin_root=robotwin_root,
+            require_ema=require_ema,
+            dp3_cfg=dp3_cfg,
+        )
+    raise ValueError(f"不支持的 policy_type='{policy_type}'，仅允许 'dp' 或 'dp3'")
 
 
 def resolve_task_entry(task_arg: str, tasks_cfg: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -67,9 +142,10 @@ def load_and_guard_eval_seeds(
     if "calib" in p.name.lower():
         raise PermissionError(f"Guard 3 拦截：run_eval 严禁加载校准集种子 '{p}'")
     data = json.loads(p.read_text(encoding="utf-8"))
-    actual_split = str(data.get("split", "")).lower()
-    if actual_split == "calib" or actual_split != expected_split:
-        raise PermissionError(f"Guard 3 拦截：'{p}' 的 split='{actual_split}' 与期望 '{expected_split}' 不符")
+    actual_split = _canonical_split_name(str(data.get("split", "")))
+    want_split = _canonical_split_name(expected_split)
+    if actual_split == "calib" or actual_split != want_split:
+        raise PermissionError(f"Guard 3 拦截：'{p}' 的 split='{actual_split}' 与期望 '{want_split}' 不符")
 
     import hashlib
 
@@ -89,7 +165,7 @@ def load_and_guard_eval_seeds(
 
 def load_and_guard_frozen_playbook(playbook_arg: str | None, *, group: str) -> tuple[dict[str, Any] | None, str | None]:
     """Guard 3 & 4：G1 不加载手册；G2/G3/G4 必须加载 frozen=true 且通过 Linter 的只读手册。"""
-    if group == "G1_frozen_dp":
+    if group in ("G1_frozen_dp", "G1_base_frozen"):
         return None, None
     if not playbook_arg or playbook_arg.lower() == "none":
         raise ValueError(f"实验组 {group} 必须通过 --playbook 提供冻结 Playbook JSON")
@@ -103,11 +179,11 @@ def load_and_guard_frozen_playbook(playbook_arg: str | None, *, group: str) -> t
 
 def group_control_policy(group: str) -> tuple[bool, HandoffMode, bool]:
     """返回 (enable_recovery, handoff_mode, use_vlm)。"""
-    if group == "G1_frozen_dp":
+    if group in ("G1_frozen_dp", "G1_base_frozen"):
         return False, "hard_cut", False
-    if group in ("G2_static_blind_hardcut", "G3_calibrated_hardcut"):
+    if group in ("G2_static_blind_hardcut", "G3_calibrated_hardcut", "G3_calib_typed_hardcut"):
         return True, "hard_cut", True
-    if group == "G4_calibrated_inpainting":
+    if group in ("G4_calibrated_inpainting", "G4_calib_typed_inpainting"):
         return True, "inpainting", True
     if group == "G4_no_vlm_ablation":
         return True, "inpainting", False
@@ -132,7 +208,7 @@ def run_single_episode(
     split: str,
     seed: int,
     budgeted_env: BudgetedEnvWrapper,
-    dp_runner: FrozenDPRunner,
+    dp_runner: Any,
     detector: DualSourceAnomalyDetector | None,
     router: PlaybookRouter | None,
     vlm_client: Any | None,
@@ -143,9 +219,12 @@ def run_single_episode(
     playbook_sha256: str | None,
     vram_monitor: VRAMMonitor,
     record_video: bool = False,
+    policy_type: str = "dp",
+    seeds_sha256: str | None = None,
 ) -> tuple[dict[str, Any], list[np.ndarray]]:
-    """执行单回合严格隔离评测，返回符合 mvp_spec_for_ai.md 4.2 节的记录字典。"""
+    """执行单回合严格隔离评测，返回符合 mvp_spec_for_ai_v1_2.md 4.2 节的记录字典。"""
     enable_recovery, handoff_mode, _ = group_control_policy(group)
+    reset_episode_rng(seed)
     vram_monitor.reset()
 
     obs = budgeted_env.reset(seed=seed)
@@ -166,8 +245,12 @@ def run_single_episode(
     aborted_safely = False
     abort_reason: str | None = None
     num_triggers = 0
+    trigger_types: list[str] = []
+    vlm_calls_total = 0
+    physical_veto_hits = 0
     secondary_collisions = 0
     s2_latencies: list[float] = []
+    runtime_error: str | None = None
 
     # 跟踪每次交接后的 30 步存活与交接时刻索引
     handoff_steps: list[int] = []
@@ -228,7 +311,7 @@ def run_single_episode(
             pending_handoff_step = None
 
         num_triggers += 1
-        router.sync_stage(obs, vlm_client=vlm_client, steady_hold_state=hold_state, eval_visual=True)
+        trigger_types.append(str(anom.anomaly_type))
         route = router.route(
             anomaly_type=anom.anomaly_type,
             clean_obs=obs,
@@ -236,9 +319,11 @@ def run_single_episode(
             override_handoff_mode=handoff_mode,
             steady_hold_state=hold_state,
             kinematics=budgeted_env.kinematics,
-            auto_sync_stage=False,
+            auto_sync_stage=True,
         )
         s2_latencies.append(float(route.latency_ms))
+        vlm_calls_total += int(route.vlm_calls_count)
+        physical_veto_hits += int(route.physical_veto_hits)
         vram_monitor.sample("after_s2_route")
 
         if route.safe_abort:
@@ -330,46 +415,65 @@ def run_single_episode(
         survived_30 = bool(handoff_survived_flags) and all(handoff_survived_flags)
 
     avg_lat_ms = round(float(np.mean(s2_latencies)), 2) if s2_latencies else 0.0
+    p95_lat_ms = round(float(np.percentile(s2_latencies, 95)), 2) if s2_latencies else 0.0
+    prim_steps = int(budgeted_env.budget.primitive_steps)
+    effective_recovery = bool(success and num_triggers > 0 and prim_steps > 0)
+    non_recovery_drift = bool(enable_recovery and success and num_triggers == 0 and prim_steps == 0)
 
     record = {
         "task": task_name,
+        "policy_type": str(policy_type),
         "group": group,
         "split": split,
         "seed": int(seed),
-        "playbook_sha256": playbook_sha256,
+        "ckpt_sha256": dp_runner.ckpt_sha256,
         "dp_ckpt_sha256": dp_runner.ckpt_sha256,
+        "playbook_sha256": playbook_sha256,
+        "seeds_sha256": seeds_sha256,
         "success": bool(success),
+        "effective_recovery_success": effective_recovery,
+        "non_recovery_drift_success": non_recovery_drift,
+        "safe_abort": bool(aborted_safely),
         "aborted_safely": bool(aborted_safely),
         "abort_reason": abort_reason,
         "total_steps": int(budgeted_env.budget.total_steps),
         "dp_steps": int(budgeted_env.budget.dp_steps),
-        "primitive_steps": int(budgeted_env.budget.primitive_steps),
+        "primitive_steps": prim_steps,
         "max_steps": int(budgeted_env.max_steps),
         "num_triggers": int(num_triggers),
+        "trigger_types": trigger_types,
+        "vlm_calls_total": int(vlm_calls_total),
+        "physical_veto_hits": int(physical_veto_hits),
+        "mean_route_latency_ms": avg_lat_ms,
+        "p95_route_latency_ms": p95_lat_ms,
+        "avg_system2_latency_ms": avg_lat_ms,
+        "survival_at_30": survived_30,
         "handoff_30step_survived": survived_30,
         "peak_handoff_acc_rad_s2": round(float(peak_acc), 4),
-        "avg_system2_latency_ms": avg_lat_ms,
         "peak_vram_gb": peak_vram_gb,
         "secondary_collision_count": int(secondary_collisions),
+        "runtime_error": runtime_error,
     }
     return record, frames
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Recovery MVP 统一隔离评测入口（mvp_spec_for_ai.md 4.2 节）")
+    parser = argparse.ArgumentParser(description="Recovery MVP v1.2 统一隔离评测入口（mvp_spec_for_ai_v1_2.md 4.2 节）")
     parser.add_argument("--task", type=str, required=True)
+    parser.add_argument("--policy_type", type=str, default="dp", choices=["dp", "dp3"])
     parser.add_argument("--group", type=str, required=True, choices=list(VALID_GROUPS))
-    parser.add_argument("--split", type=str, required=True, choices=["test", "ood_unreachable"])
-    parser.add_argument("--env_mode", type=str, required=True, choices=["demo_clean", "demo_randomized"])
+    parser.add_argument("--split", type=str, required=True, choices=list(VALID_EVAL_SPLITS))
+    parser.add_argument("--env_mode", type=str, default=None, choices=["demo_clean", "demo_randomized"])
     parser.add_argument("--playbook", type=str, default="none")
     parser.add_argument("--out_dir", type=str, required=True)
-    parser.add_argument("--dp_ckpt", type=str, required=True)
+    parser.add_argument("--dp_ckpt", "--ckpt", dest="dp_ckpt", type=str, required=True)
     parser.add_argument("--robotwin_root", type=str, required=True)
     parser.add_argument("--seeds_file", type=str, default=None)
-    parser.add_argument("--stage0", action="store_true", help="读取 stage0 20 种子测试清单")
+    parser.add_argument("--stage0", action="store_true", help="读取 stage0 种子测试清单")
     parser.add_argument("--vlm_model_path", type=str, default="Qwen/Qwen2.5-VL-3B-Instruct")
     parser.add_argument("--quantization", type=str, default="bnb_nf4", choices=["bnb_nf4", "awq_marlin"])
-    parser.add_argument("--tau_var", type=float, default=0.12)
+    parser.add_argument("--detector_params", type=str, default=None, help="已标定的 calibrated_detector_params.json 路径")
+    parser.add_argument("--tau_var", type=float, default=None)
     parser.add_argument("--save_videos", type=int, default=4, help="最多保存多少条代表性对比 MP4")
     parser.add_argument("--min_free_vram_gb", type=float, default=16.0)
     args = parser.parse_args()
@@ -386,34 +490,56 @@ def main() -> int:
         print(f"[GPU_GUARD_BLOCKED] {exc}", file=sys.stderr)
         return 2
 
-    # Guard 3: 强制只读测试/不可达种子校验 + 严禁加载 calib
-    split_section = task_info["stage0_splits" if args.stage0 else "stage1_splits"]
+    # Guard 3: 强制只读测试/零误伤/不可达种子校验 + 严禁加载 calib
+    use_stage0 = bool(args.stage0 or args.split.startswith("stage0_"))
+    split_section = task_info["stage0_splits" if use_stage0 else "stage1_splits"]
+    canon_split = _canonical_split_name(args.split)
     if args.seeds_file:
         seed_path = Path(args.seeds_file)
     else:
-        key = "test_file" if args.split == "test" else "ood_unreachable_file"
+        if canon_split == "test":
+            key = "test_file"
+        elif canon_split == "clean_sanity":
+            key = "clean_sanity_file"
+        else:
+            key = "ood_unreachable_file"
         seed_path = REPO_ROOT / split_section[key]
     calib_sibling = REPO_ROOT / split_section["calib_file"]
     seed_doc = load_and_guard_eval_seeds(seed_path, expected_split=args.split, calib_sibling_path=calib_sibling)
+    env_mode = args.env_mode or str(seed_doc.get("env_mode") or split_section.get("env_mode") or "demo_randomized")
 
     # Guard 3 & 4: 强校验只读冻结 Playbook
     playbook, pb_sha = load_and_guard_frozen_playbook(args.playbook, group=args.group)
     enable_recovery, handoff_mode, use_vlm = group_control_policy(args.group)
 
-    dp_runner = FrozenDPRunner.from_checkpoint(args.dp_ckpt, robotwin_root=args.robotwin_root, require_ema=True)
+    dp_runner = build_frozen_policy_runner(
+        policy_type=args.policy_type,
+        ckpt_path=args.dp_ckpt,
+        robotwin_root=args.robotwin_root,
+        constants=constants,
+        require_ema=True,
+    )
+    tau_var_val = 0.12 if args.tau_var is None else float(args.tau_var)
+    if args.detector_params:
+        det_doc = load_detector_params(args.detector_params, expected_ckpt_sha256=dp_runner.ckpt_sha256)
+        tau_var_val = float(det_doc["tau_var"])
+
     vlm_client = None
     if enable_recovery and use_vlm:
         from recovery_mvp.system2.qwen3b_client import Qwen3BClient
 
         vlm_client = Qwen3BClient(model_id=args.vlm_model_path, quantization=args.quantization, lazy_load=False)
 
-    detector = DualSourceAnomalyDetector.from_constants(constants, tau_var=args.tau_var) if enable_recovery else None
+    ad_cfg = constants.get("system2", {}).get("anomaly_detector", {})
+    detector = DualSourceAnomalyDetector.from_constants(constants, tau_var=tau_var_val) if enable_recovery else None
     router = (
         PlaybookRouter(
             playbook,
             require_frozen=True,
             use_vlm=use_vlm,
             table_z=float(constants["robot_calibration"]["table_z"]),
+            d_empty_default_m=float(ad_cfg.get("d_empty_default_m", 0.005)),
+            fk_ee_crop_ratio=float(constants.get("system2", {}).get("fk_ee_crop_ratio", 0.45)),
         )
         if (enable_recovery and playbook is not None)
         else None
@@ -445,7 +571,7 @@ def main() -> int:
     clean_env = CleanObsWrapper(
         robotwin_root=args.robotwin_root,
         task_name=task_name,
-        env_mode=args.env_mode,
+        env_mode=env_mode,
         max_steps=max_steps,
     )
     b_env = BudgetedEnvWrapper(clean_env, max_steps=max_steps)
@@ -471,6 +597,8 @@ def main() -> int:
                 playbook_sha256=pb_sha,
                 vram_monitor=vram_monitor,
                 record_video=rec_vid,
+                policy_type=args.policy_type,
+                seeds_sha256=str(seed_doc.get("sha256")),
             )
             with jsonl_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -479,8 +607,10 @@ def main() -> int:
                 saved_vids += 1
             print(
                 f"[{args.group}] {task_name}/{args.split} seed={seed} ({idx + 1}/{len(seed_doc['seeds'])}) "
-                f"success={rec['success']} safe_abort={rec['aborted_safely']} steps={rec['total_steps']}/{max_steps} "
-                f"acc={rec['peak_handoff_acc_rad_s2']:.2f} lat={rec['avg_system2_latency_ms']:.1f}ms vram={rec['peak_vram_gb']:.2f}GB"
+                f"success={rec['success']} eff_rec={rec['effective_recovery_success']} drift={rec['non_recovery_drift_success']} "
+                f"safe_abort={rec['aborted_safely']} steps={rec['total_steps']}/{max_steps} "
+                f"veto={rec['physical_veto_hits']} vlm={rec['vlm_calls_total']} "
+                f"acc={rec['peak_handoff_acc_rad_s2']:.2f} lat={rec['mean_route_latency_ms']:.1f}ms vram={rec['peak_vram_gb']:.2f}GB"
             )
     finally:
         b_env.close()

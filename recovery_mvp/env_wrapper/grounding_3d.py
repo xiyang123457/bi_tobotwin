@@ -100,6 +100,57 @@ def project_world_to_pixel_cv(
     return u, v, z
 
 
+def project_world_point_to_pixel(
+    ee_xyz: np.ndarray,
+    intrinsics: np.ndarray,
+    extrinsics: np.ndarray,
+) -> tuple[float, float, float]:
+    """v1.2 契约别名：将合法 FK 末端世界坐标投影至相机 OpenCV 像素 (u, v, z_m)（零额外检测器）。"""
+    return project_world_to_pixel_cv(ee_xyz, intrinsics, extrinsics)
+
+
+def crop_fk_ee_roi(
+    rgb_head: np.ndarray,
+    ee_xyz: np.ndarray,
+    cam_intrinsics_head: np.ndarray,
+    cam_extrinsics_head: np.ndarray,
+    *,
+    crop_ratio: float = 0.45,
+) -> tuple[np.ndarray | None, tuple[int, int, int, int] | None]:
+    """按合法 FK 末端投影 (u, v) 从 head_camera 裁切正方形局部 ROI（<1 ms，零特权信息）。
+
+    返回:
+        (cropped_rgb_uint8_or_none, (x0, y0, x1, y1)_or_none)
+    """
+    img = np.asarray(rgb_head, dtype=np.uint8)
+    if img.ndim != 3 or img.shape[2] != 3:
+        return None, None
+    H, W = int(img.shape[0]), int(img.shape[1])
+    if H <= 4 or W <= 4:
+        return None, None
+    try:
+        u, v, z = project_world_point_to_pixel(ee_xyz, cam_intrinsics_head, cam_extrinsics_head)
+    except ValueError:
+        return None, None
+    if not (np.isfinite(u) and np.isfinite(v) and np.isfinite(z)) or z <= 0.05:
+        return None, None
+    if u < -0.25 * W or u > 1.25 * W or v < -0.25 * H or v > 1.25 * H:
+        return None, None
+
+    ratio = float(np.clip(crop_ratio, 0.15, 1.0))
+    side = max(16, int(round(min(H, W) * ratio)))
+    side = min(side, H, W)
+    half = side // 2
+    uc = int(round(np.clip(u, 0.0, float(W - 1))))
+    vc = int(round(np.clip(v, 0.0, float(H - 1))))
+
+    x0 = max(0, min(W - side, uc - half))
+    y0 = max(0, min(H - side, vc - half))
+    x1 = x0 + side
+    y1 = y0 + side
+    return img[y0:y1, x0:x1].copy(), (int(x0), int(y0), int(x1), int(y1))
+
+
 def unproject_2d_to_3d(
     uv: Sequence[float],
     depth_head: np.ndarray | None,

@@ -29,7 +29,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MVP_ROOT = REPO_ROOT / "recovery_mvp"
 
-# Guard 1: system1 / system2 / system3 严禁调用的仿真特权属性/方法名
+# Guard 1 & 1B: system1 / system2 / system3 严禁调用的仿真特权属性/方法名（含 GT 分割点云作弊拦截）
 FORBIDDEN_PRIVILEGED_ATTRS = frozenset(
     {
         "actor",
@@ -40,6 +40,8 @@ FORBIDDEN_PRIVILEGED_ATTRS = frozenset(
         "set_pose",
         "get_contact",
         "get_contacts",
+        "get_segmentation",
+        "get_world_pcd",
         "check_success",
         "eval_success",
         "take_action",
@@ -48,8 +50,33 @@ FORBIDDEN_PRIVILEGED_ATTRS = frozenset(
     }
 )
 
-# Guard 1: system1 / system2 / system3 严禁访问的字典特权键字面量
-FORBIDDEN_PRIVILEGED_KEYS = frozenset({"raw_obs", "actor", "actors", "gt_pose", "object_pose", "contacts"})
+# Guard 1 & 1B: system1 / system2 / system3 严禁访问的字典特权键字面量（含 GT mask / 物体真值）
+FORBIDDEN_PRIVILEGED_KEYS = frozenset(
+    {
+        "raw_obs",
+        "actor",
+        "actors",
+        "gt_pose",
+        "object_pose",
+        "contacts",
+        "mesh_segmentation",
+        "actor_segmentation",
+        "segmentation",
+        "segmentation_mask",
+        "gt_mask",
+    }
+)
+
+# Guard 4 (v1.2): 通用路由器/检测器/DP3 运行器中严禁出现的具体任务名硬编码
+FORBIDDEN_SPECIFIC_TASK_NAMES = (
+    "handover_block",
+    "stack_blocks_two",
+    "stack_blocks_three",
+)
+_SPECIFIC_TASK_REGEX = re.compile(
+    r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(k) for k in FORBIDDEN_SPECIFIC_TASK_NAMES) + r")(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
 
 # Guard 4: universal_primitives.py 严禁出现的任务/物体/颜色关键字（独立词边界匹配）
 FORBIDDEN_TASK_KEYWORDS = (
@@ -126,6 +153,7 @@ def audit_python_source(
     rel_path: str,
     is_universal_primitives: bool = False,
     forbid_sapien_import: bool = True,
+    forbid_specific_task_names: bool = False,
 ) -> list[AuditIssue]:
     issues: list[AuditIssue] = []
     try:
@@ -258,6 +286,22 @@ def audit_python_source(
         except tokenize.TokenError as exc:
             issues.append(AuditIssue("ERROR", "TOKENIZE_ERROR", rel_path, 1, str(exc)))
 
+    # 7. v1.2 通用模块禁止硬编码具体任务名（playbook_router / anomaly_detector / frozen_dp3_runner）
+    if forbid_specific_task_names:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                hits = _SPECIFIC_TASK_REGEX.findall(node.value)
+                if hits:
+                    issues.append(
+                        AuditIssue(
+                            "ERROR",
+                            "GUARD4_SPECIFIC_TASK_HARDCODE",
+                            rel_path,
+                            node.lineno,
+                            f"任务无关核心模块严禁硬编码具体任务名: {sorted(set(h.lower() for h in hits))}",
+                        )
+                    )
+
     return issues
 
 
@@ -311,9 +355,16 @@ def run_audit(mvp_root: Path = MVP_ROOT) -> list[AuditIssue]:
     issues: list[AuditIssue] = []
     issues.extend(audit_constants_yaml(mvp_root / "configs" / "constants.yaml"))
 
+    task_agnostic_modules = {
+        "universal_primitives.py",
+        "playbook_router.py",
+        "anomaly_detector.py",
+        "frozen_dp3_runner.py",
+    }
     for py_path in iter_audited_python_files(mvp_root):
         rel = str(py_path.relative_to(mvp_root.parent)).replace("\\", "/")
         is_prims = py_path.name == "universal_primitives.py"
+        forbid_tasks = py_path.name in task_agnostic_modules
         # system1/ik_safety_gate.py 仅允许通过合法运动学封装查关节限位，同样禁止直接导入 sapien
         src = py_path.read_text(encoding="utf-8")
         issues.extend(
@@ -322,6 +373,7 @@ def run_audit(mvp_root: Path = MVP_ROOT) -> list[AuditIssue]:
                 rel_path=rel,
                 is_universal_primitives=is_prims,
                 forbid_sapien_import=True,
+                forbid_specific_task_names=forbid_tasks,
             )
         )
     return issues

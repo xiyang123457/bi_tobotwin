@@ -1,20 +1,55 @@
 # ==============================================================================
-# MVP Task Registry (Stage 0 first; Stage 1 tasks enabled only after Gate 1 PASS)
+# MVP Task Registry (v1.2: Stage 0 DP3 + stack_blocks_two; handover_block kept for regression)
 # ==============================================================================
-schema_version: "1.0"
+schema_version: "1.2"
 
 stages:
   stage0:
     enabled: true
     tasks:
+      - "stack_blocks_two"
       - "handover_block"
   stage1:
     enabled: false
     tasks:
+      - "stack_blocks_two"
       - "handover_block"
-      # 仅在 Gate 1 绿灯通过后再确认并启用任务 2 与任务 3
+      # 仅在 Gate 1 绿灯通过且人类拍板底座后再启用阶段 1 三任务正式对照
 
 tasks:
+  stack_blocks_two:
+    alias: "stack_two"
+    stage: 0
+    enabled: true
+    # 已核对 RoboTwin 2.0 官方 env_cfg/task_config/_eval_step_limit.yml L46: stack_blocks_two = 800
+    max_steps: 800
+    verify_max_steps_against_robotwin: false
+    demo_collection:
+      env_mode: "demo_clean"
+      num_demos: 100
+      cameras: ["head_camera", "left_camera", "right_camera"]
+    gate0_clean_eval:
+      env_mode: "demo_clean"
+      num_seeds: 20
+      min_success_rate: 0.35
+      max_success_rate: 0.75
+    stage0_splits:
+      env_mode: "demo_randomized"
+      calib_file: "recovery_mvp/configs/seeds/stack_blocks_two_stage0_calib.json"
+      test_file: "recovery_mvp/configs/seeds/stack_blocks_two_stage0_test.json"
+      clean_sanity_file: "recovery_mvp/configs/seeds/stack_blocks_two_stage0_clean_sanity.json"
+      calib_count: 10
+      test_count: 20
+      clean_sanity_count: 5
+    stage1_splits:
+      env_mode: "demo_randomized"
+      calib_file: "recovery_mvp/configs/seeds/stack_blocks_two_calib.json"
+      test_file: "recovery_mvp/configs/seeds/stack_blocks_two_test.json"
+      ood_unreachable_file: "recovery_mvp/configs/seeds/stack_blocks_two_ood_unreachable.json"
+      calib_count: 15
+      test_count: 50
+      ood_unreachable_count: 10
+
   handover_block:
     alias: "transfer"
     stage: 0

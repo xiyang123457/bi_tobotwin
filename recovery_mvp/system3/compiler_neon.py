@@ -281,10 +281,18 @@ def _build_gen0_prompt(
         "3. Every recovery rule MUST set handoff_mode to 'inpainting'.\n"
         "4. Use exact key 'action_sequence' for the non-empty list of primitive steps in each rule.\n"
         "5. dp_basin_anchor.workspace_center_offset_range_m MUST be a SINGLE float scalar in [0.08, 0.25] (e.g., 0.14), NEVER a list like [0.08, 0.25].\n"
-        "6. visual_predicates[] items MUST have: pred_id (non-empty string), camera ('head_camera' | 'left_wrist' | 'right_wrist', default 'head_camera'), "
-        "question_yn (non-empty Yes/No question string), yes_threshold (single float in [0.10, 0.95], e.g., 0.60).\n"
+        "6. visual_predicates[] items MUST follow Schema v1.2 modality routing:\n"
+        "   - Required keys: pred_id (non-empty string), check_type ('proprio_only' | 'veto_then_vlm' | 'vlm_only').\n"
+        "   - For grasping / contact / holding predicates, you MUST set check_type='veto_then_vlm', "
+        "camera='left_wrist' or 'right_wrist' (or 'head_camera' with roi_mode='fk_ee_crop'), "
+        "and include physical_veto={'arm': 'left'|'right', 'require_non_empty_gripper': true, 'max_ee_to_obj_dist_m': 0.12} "
+        "(max_ee_to_obj_dist_m MUST be a float in [0.10, 0.20] or null; NEVER output object size or min_object_width_m!).\n"
+        "   - For pure robot state checks (e.g. gripper open / empty), use check_type='proprio_only' with "
+        "proprio_cond={'arm': 'left'|'right', 'condition': 'gripper_open'|'gripper_closed_empty'|'steady_holding'|'not_holding'} (question_yn optional).\n"
+        "   - For macro visual semantics (toppled, misaligned, stacked off-center, blocked), use check_type='vlm_only' with "
+        "camera='head_camera' (or wrist), roi_mode='full' or 'fk_ee_crop', question_yn (non-empty Yes/No question), yes_threshold in [0.10, 0.95].\n"
         "7. recovery_rules[] items MUST have: rule_id (string), priority (int, lower runs first), when (object), action_sequence (non-empty list), handoff_mode ('inpainting').\n"
-        '   - when.anomaly_types (optional list): subset of ["stall", "empty_grasp", "slip", "dp_high_variance"].\n'
+        '   - when.anomaly_types (optional list): subset of ["stall", "oscillation", "empty_grasp", "slip", "dp_high_variance"].\n'
         "   - when.predicates (optional dict): map from declared pred_id (MUST exist in this stage's visual_predicates) to boolean true/false.\n"
         "   - when.geometry_cond (optional string): MUST strictly match 'dist_to_basin_center (>|>=|<|<=) <float>' (e.g., 'dist_to_basin_center > 0.14') or omit.\n"
         "   - when.retry_count_lt / when.retry_count_gte (optional int in [1, 3]).\n"
@@ -300,9 +308,9 @@ def _build_gen0_prompt(
         "action_sequence=[{'primitive': 'SAFE_ABORT', 'args': {'reason': 'max_retry_exceeded'}}], handoff_mode='inpainting'.\n\n"
         "Legitimate DP training demo keyframe statistics:\n"
         f"{json.dumps(keyframe_meta, ensure_ascii=False, indent=2)}\n\n"
-        "Output STRICT JSON following this exact schema template:\n"
+        "Output STRICT JSON following this exact Schema v1.2 template:\n"
         "{\n"
-        '  "schema_version": "1.0",\n'
+        '  "schema_version": "1.2",\n'
         f'  "task_name": "{task_name}",\n'
         '  "generation": "gen_0",\n'
         '  "frozen": false,\n'
@@ -314,13 +322,21 @@ def _build_gen0_prompt(
         '      "target_object_description": "Target object description for 2D grounding",\n'
         '      "dp_basin_anchor": {\n'
         '        "source": "demo_keyframe_stats",\n'
+        '        "active_arm": "left",\n'
         '        "workspace_center_offset_range_m": 0.14\n'
         "      },\n"
         '      "visual_predicates": [\n'
         "        {\n"
         '          "pred_id": "p_target_grasped",\n'
-        '          "camera": "head_camera",\n'
-        '          "question_yn": "Is the target object securely grasped by the active gripper?",\n'
+        '          "check_type": "veto_then_vlm",\n'
+        '          "physical_veto": {\n'
+        '            "arm": "left",\n'
+        '            "require_non_empty_gripper": true,\n'
+        '            "max_ee_to_obj_dist_m": 0.12\n'
+        "          },\n"
+        '          "camera": "left_wrist",\n'
+        '          "roi_mode": "full",\n'
+        '          "question_yn": "Is the target object visible between the gripper fingers?",\n'
         '          "yes_threshold": 0.60\n'
         "        }\n"
         "      ],\n"
@@ -329,7 +345,7 @@ def _build_gen0_prompt(
         '          "rule_id": "r_recenter_to_basin",\n'
         '          "priority": 10,\n'
         '          "when": {\n'
-        '            "anomaly_types": ["empty_grasp", "stall", "dp_high_variance"],\n'
+        '            "anomaly_types": ["empty_grasp", "stall", "oscillation", "dp_high_variance"],\n'
         '            "predicates": {"p_target_grasped": false},\n'
         '            "geometry_cond": "dist_to_basin_center > 0.14",\n'
         '            "retry_count_lt": 2\n'
@@ -390,10 +406,13 @@ def _build_calibration_patch_prompt(
         "empty_grasp_width_m in [0.005, 0.03], edge_safe_radius_m/workspace_center_offset_range_m in [0.08, 0.25], "
         "clearance_z/pre_offset_z/lift_z/retreat_dist_m in [0.02, 0.15], yes_threshold in [0.10, 0.95], retry_count_lt/gte in [1, 3].\n"
         "4. Each entry in stage_patches[] MUST reference an existing stage_id from Current Playbook.\n"
-        "5. Each item in add_predicates[] MUST have: pred_id (non-empty string), camera ('head_camera' | 'left_wrist' | 'right_wrist'), "
-        "question_yn (non-empty string), yes_threshold (single float in [0.10, 0.95]).\n"
+        "5. Each item in add_predicates[] MUST follow Schema v1.2: pred_id (non-empty string), "
+        "check_type ('proprio_only' | 'veto_then_vlm' | 'vlm_only'), camera ('head_camera' | 'left_wrist' | 'right_wrist'), "
+        "roi_mode ('full' | 'fk_ee_crop'), question_yn (required unless proprio_only), yes_threshold in [0.10, 0.95], "
+        "and physical_veto={'arm': 'left'|'right', 'require_non_empty_gripper': true, 'max_ee_to_obj_dist_m': 0.12} "
+        "whenever check_type=='veto_then_vlm' (NEVER output object size thresholds like min_object_width_m!).\n"
         "6. Each item in upsert_rules[] MUST have: rule_id (string), priority (int), when (object with optional "
-        'anomaly_types subset of ["stall", "empty_grasp", "slip", "dp_high_variance"], predicates referencing declared pred_id, '
+        'anomaly_types subset of ["stall", "oscillation", "empty_grasp", "slip", "dp_high_variance"], predicates referencing declared pred_id, '
         "geometry_cond matching 'dist_to_basin_center (>|>=|<|<=) <float>', retry_count_lt/gte in [1, 3]), "
         "action_sequence (non-empty list of {'primitive': ..., 'args': ...}), handoff_mode ('inpainting').\n"
         "7. Exact primitive arg schemas (arm MUST be 'left' or 'right', or 'both' for joint-space align_to_pose):\n"
@@ -491,7 +510,7 @@ class System3Compiler:
         raw_pb, meta = self._get_client().generate_json(prompt, images, temperature=0.0)
 
         # 本地权威盖章 + 注入合法训练集关键帧统计（防止模型篡改 qpos 统计）
-        raw_pb["schema_version"] = "1.0"
+        raw_pb["schema_version"] = "1.2"
         raw_pb["task_name"] = task_name
         raw_pb["generation"] = "gen_0"
         raw_pb["frozen"] = False
@@ -504,6 +523,7 @@ class System3Compiler:
                 anchor = dict(stage.get("dp_basin_anchor") or {})
                 anchor["source"] = "demo_keyframe_stats"
                 anchor["keyframe_idx"] = kf_stats["keyframe_idx"]
+                anchor["active_arm"] = kf_stats.get("active_arm", "left")
                 anchor["reference_qpos_mean_14d"] = kf_stats["reference_qpos_mean_14d"]
                 anchor["reference_qpos_std_14d"] = kf_stats["reference_qpos_std_14d"]
                 if kf_stats.get("basin_center_xyz") is not None:

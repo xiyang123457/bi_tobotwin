@@ -45,6 +45,26 @@ ALLOWED_QPOS_PLACEHOLDERS: frozenset[str] = frozenset(
 
 ALLOWED_CAMERAS: frozenset[str] = frozenset({"head_camera", "left_wrist", "right_wrist"})
 ALLOWED_HANDOFF_MODES: frozenset[str] = frozenset({"hard_cut", "inpainting"})
+ALLOWED_ANOMALY_TYPES: frozenset[str] = frozenset(
+    {"stall", "oscillation", "empty_grasp", "slip", "dp_high_variance"}
+)
+ALLOWED_CHECK_TYPES: frozenset[str] = frozenset({"proprio_only", "veto_then_vlm", "vlm_only"})
+ALLOWED_ROI_MODES: frozenset[str] = frozenset({"full", "fk_ee_crop"})
+ALLOWED_PROPRIO_CONDS: frozenset[str] = frozenset(
+    {"gripper_open", "gripper_closed_empty", "steady_holding", "not_holding"}
+)
+FORBIDDEN_OBJECT_SIZE_KEYS: frozenset[str] = frozenset(
+    {
+        "min_object_width_m",
+        "max_object_width_m",
+        "object_width_m",
+        "object_size_m",
+        "block_width_m",
+        "cube_size_m",
+        "d_empty_m",
+        "d_empty_default_m",
+    }
+)
 POSITIONAL_ARG_KEYS: frozenset[str] = frozenset(
     {"target_xyz", "src_xyz", "dst_xyz", "xyz", "pos", "position", "point", "center", "goal_xyz"}
 )
@@ -56,6 +76,7 @@ SCALAR_BOUNDS: dict[str, tuple[float, float]] = {
     "empty_grasp_width_m": (0.005, 0.03),
     "edge_safe_radius_m": (0.08, 0.25),
     "workspace_center_offset_range_m": (0.08, 0.25),
+    "max_ee_to_obj_dist_m": (0.10, 0.20),
     "clearance_z": (0.02, 0.15),
     "pre_offset_z": (0.02, 0.15),
     "lift_z": (0.02, 0.15),
@@ -251,11 +272,102 @@ def validate_playbook(
                 errors.append(ValidationErrorItem("SCHEMA_INVALID", f"{pp}.pred_id", "pred_id 必须为非空字符串"))
             else:
                 pred_ids.add(pid)
+            check_type = pred.get("check_type", "vlm_only")
+            if check_type not in ALLOWED_CHECK_TYPES:
+                errors.append(
+                    ValidationErrorItem(
+                        "INVALID_CHECK_TYPE",
+                        f"{pp}.check_type",
+                        f"非法 check_type '{check_type}'，仅允许 {sorted(ALLOWED_CHECK_TYPES)}",
+                    )
+                )
+            roi_mode = pred.get("roi_mode", "full")
+            if roi_mode not in ALLOWED_ROI_MODES:
+                errors.append(
+                    ValidationErrorItem(
+                        "INVALID_ROI_MODE",
+                        f"{pp}.roi_mode",
+                        f"非法 roi_mode '{roi_mode}'，仅允许 {sorted(ALLOWED_ROI_MODES)}",
+                    )
+                )
             cam = pred.get("camera", "head_camera")
             if cam not in ALLOWED_CAMERAS:
                 errors.append(ValidationErrorItem("INVALID_CAMERA", f"{pp}.camera", f"非法相机 '{cam}'，仅允许 {sorted(ALLOWED_CAMERAS)}"))
-            if "question_yn" not in pred or not isinstance(pred["question_yn"], str):
-                errors.append(ValidationErrorItem("SCHEMA_INVALID", f"{pp}.question_yn", "缺少 question_yn 字符串"))
+
+            if check_type == "proprio_only":
+                pcond = pred.get("proprio_cond")
+                if pcond is not None:
+                    if not isinstance(pcond, dict):
+                        errors.append(ValidationErrorItem("SCHEMA_INVALID", f"{pp}.proprio_cond", "proprio_cond 必须为对象"))
+                    else:
+                        if pcond.get("arm") not in ("left", "right"):
+                            errors.append(ValidationErrorItem("SCHEMA_INVALID", f"{pp}.proprio_cond.arm", "arm 必须为 'left' 或 'right'"))
+                        if pcond.get("condition") not in ALLOWED_PROPRIO_CONDS:
+                            errors.append(
+                                ValidationErrorItem(
+                                    "SCHEMA_INVALID",
+                                    f"{pp}.proprio_cond.condition",
+                                    f"非法 proprio condition '{pcond.get('condition')}'，仅允许 {sorted(ALLOWED_PROPRIO_CONDS)}",
+                                )
+                            )
+            else:
+                if "question_yn" not in pred or not isinstance(pred["question_yn"], str) or not pred["question_yn"].strip():
+                    errors.append(ValidationErrorItem("SCHEMA_INVALID", f"{pp}.question_yn", "缺少非空 question_yn 字符串"))
+
+            if check_type == "veto_then_vlm":
+                pveto = pred.get("physical_veto")
+                if not isinstance(pveto, dict):
+                    errors.append(
+                        ValidationErrorItem(
+                            "MISSING_PHYSICAL_VETO",
+                            f"{pp}.physical_veto",
+                            "check_type=='veto_then_vlm' 时必须提供 physical_veto 对象",
+                        )
+                    )
+                else:
+                    if pveto.get("arm") not in ("left", "right"):
+                        errors.append(
+                            ValidationErrorItem(
+                                "SCHEMA_INVALID",
+                                f"{pp}.physical_veto.arm",
+                                "physical_veto.arm 必须为 'left' 或 'right'",
+                            )
+                        )
+                    for fk in pveto:
+                        if str(fk) in FORBIDDEN_OBJECT_SIZE_KEYS:
+                            errors.append(
+                                ValidationErrorItem(
+                                    "FORBIDDEN_OBJECT_SIZE_THRESHOLD",
+                                    f"{pp}.physical_veto.{fk}",
+                                    f"禁止在 physical_veto 中硬编码物体尺寸/自定义空爪阈值 '{fk}'（空爪死区唯一绑定 constants.yaml）",
+                                )
+                            )
+                    if "require_non_empty_gripper" in pveto and not isinstance(pveto["require_non_empty_gripper"], bool):
+                        errors.append(
+                            ValidationErrorItem(
+                                "SCHEMA_INVALID",
+                                f"{pp}.physical_veto.require_non_empty_gripper",
+                                "require_non_empty_gripper 必须为 bool",
+                            )
+                        )
+                    if "max_ee_to_obj_dist_m" in pveto and pveto["max_ee_to_obj_dist_m"] is not None:
+                        _check_scalar_bound(
+                            "max_ee_to_obj_dist_m",
+                            pveto["max_ee_to_obj_dist_m"],
+                            f"{pp}.physical_veto.max_ee_to_obj_dist_m",
+                            errors,
+                        )
+            elif "physical_veto" in pred and isinstance(pred["physical_veto"], dict):
+                for fk in pred["physical_veto"]:
+                    if str(fk) in FORBIDDEN_OBJECT_SIZE_KEYS:
+                        errors.append(
+                            ValidationErrorItem(
+                                "FORBIDDEN_OBJECT_SIZE_THRESHOLD",
+                                f"{pp}.physical_veto.{fk}",
+                                f"禁止在 physical_veto 中硬编码物体尺寸/自定义空爪阈值 '{fk}'",
+                            )
+                        )
+
             if "yes_threshold" in pred:
                 _check_scalar_bound("yes_threshold", pred["yes_threshold"], f"{pp}.yes_threshold", errors)
 
@@ -276,6 +388,20 @@ def validate_playbook(
                 for rk in ("retry_count_lt", "retry_count_gte"):
                     if rk in when:
                         _check_scalar_bound(rk, when[rk], f"{rp}.when.{rk}", errors)
+                anom_list = when.get("anomaly_types")
+                if anom_list is not None:
+                    if not isinstance(anom_list, list):
+                        errors.append(ValidationErrorItem("SCHEMA_INVALID", f"{rp}.when.anomaly_types", "anomaly_types 必须为列表"))
+                    else:
+                        bad_anoms = [a for a in anom_list if a not in ALLOWED_ANOMALY_TYPES]
+                        if bad_anoms:
+                            errors.append(
+                                ValidationErrorItem(
+                                    "INVALID_ANOMALY_TYPE",
+                                    f"{rp}.when.anomaly_types",
+                                    f"非法异常类型 {bad_anoms}，仅允许 {sorted(ALLOWED_ANOMALY_TYPES)}",
+                                )
+                            )
                 when_preds = when.get("predicates", {})
                 if isinstance(when_preds, dict):
                     for wpid in when_preds:
@@ -343,7 +469,15 @@ def validate_patch_payload(patch: dict[str, Any]) -> list[ValidationErrorItem]:
         if isinstance(obj, dict):
             for k, v in obj.items():
                 kp = f"{path}.{k}"
-                if k in POSITIONAL_ARG_KEYS:
+                if str(k) in FORBIDDEN_OBJECT_SIZE_KEYS:
+                    errors.append(
+                        ValidationErrorItem(
+                            "FORBIDDEN_OBJECT_SIZE_THRESHOLD",
+                            kp,
+                            f"补丁禁止硬编码物体尺寸/自定义空爪宽度字段 '{k}'",
+                        )
+                    )
+                elif k in POSITIONAL_ARG_KEYS:
                     if _is_numeric_3vec(v) or (not isinstance(v, str) or v not in ALLOWED_3D_PLACEHOLDERS):
                         errors.append(
                             ValidationErrorItem(

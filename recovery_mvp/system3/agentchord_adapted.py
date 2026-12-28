@@ -67,7 +67,7 @@ def _arranger_prompt(task_name: str, task_instruction: str, task_graph: dict[str
         "Prefer Reset-to-Basin recovery (release_and_retreat only when ungrasped + yield_to_safe + "
         "push_to_region toward $stage_basin_center + align_to_pose with target_qpos='$stage_anchor_qpos' or "
         "target_xyz='$stage_basin_center'), returning control smoothly to the base policy; use grasp_target sparingly.\n"
-        'Allowed anomaly types: ["stall", "empty_grasp", "slip", "dp_high_variance"]\n'
+        'Allowed anomaly types: ["stall", "oscillation", "empty_grasp", "slip", "dp_high_variance"]\n'
         f"Nominal Task Graph:\n{json.dumps(task_graph, ensure_ascii=False, indent=2)}\n\n"
         "Output STRICT JSON representing agent_recovery_spec:\n"
         "{\n"
@@ -111,10 +111,10 @@ def _conductor_prompt(
         "3. Every recovery rule MUST set handoff_mode to 'hard_cut' (AgentChord baseline flush+reseed handoff).\n"
         "4. Use exact key 'action_sequence' (NEVER 'primitive_plan') for the non-empty list of primitive steps in each rule.\n"
         "5. dp_basin_anchor.workspace_center_offset_range_m MUST be a SINGLE float scalar in [0.08, 0.25] (e.g., 0.14), NEVER a list like [0.08, 0.25].\n"
-        "6. visual_predicates[] items MUST have: pred_id (non-empty string), camera ('head_camera' | 'left_wrist' | 'right_wrist'), "
+        "6. visual_predicates[] items MUST have: pred_id (non-empty string), check_type ('vlm_only'), camera ('head_camera'), "
         "question_yn (non-empty Yes/No question string), yes_threshold (single float in [0.10, 0.95], e.g., 0.60).\n"
         "7. recovery_rules[] items MUST have: rule_id (string), priority (int, lower runs first), when (object), action_sequence (non-empty list), handoff_mode ('hard_cut').\n"
-        '   - when.anomaly_types (optional list): subset of ["stall", "empty_grasp", "slip", "dp_high_variance"].\n'
+        '   - when.anomaly_types (optional list): subset of ["stall", "oscillation", "empty_grasp", "slip", "dp_high_variance"].\n'
         "   - when.predicates (optional dict): map from declared pred_id (MUST exist in this stage's visual_predicates) to boolean true/false.\n"
         "   - when.geometry_cond (optional string): MUST strictly match 'dist_to_basin_center (>|>=|<|<=) <float>' (e.g., 'dist_to_basin_center > 0.14') or omit.\n"
         "   - when.retry_count_lt / when.retry_count_gte (optional int in [1, 3]).\n"
@@ -244,8 +244,8 @@ class AgentChordAdaptedCompiler:
             temperature=0.0,
         )
 
-        # 本地权威盖章：强锁 G2 静态盲编硬切契约
-        compiled["schema_version"] = "1.0"
+        # 本地权威盖章：强锁 G2 静态盲编硬切契约（纯俯视 vlm_only + hard_cut，确保公平对照）
+        compiled["schema_version"] = "1.2"
         compiled["task_name"] = task_name
         compiled["generation"] = "agentchord_static"
         compiled["frozen"] = True
@@ -262,6 +262,12 @@ class AgentChordAdaptedCompiler:
             anchor["source"] = "static_blind_init_frame"
             anchor.setdefault("workspace_center_offset_range_m", 0.14)
             stage["dp_basin_anchor"] = anchor
+            for pred in stage.get("visual_predicates", []):
+                if isinstance(pred, dict):
+                    pred["check_type"] = "vlm_only"
+                    pred["camera"] = "head_camera"
+                    pred["roi_mode"] = "full"
+                    pred.pop("physical_veto", None)
             for rule in stage.get("recovery_rules", []):
                 rule["handoff_mode"] = "hard_cut"
 

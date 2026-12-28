@@ -179,6 +179,7 @@ class Qwen3BClient:
         self._no_token_id: int | None = None
         self._cached_frame_id: int | None = None
         self._cached_pil: Image.Image | None = None
+        self._cached_views: dict[str, Image.Image] = {}
 
         if not lazy_load:
             self.load()
@@ -224,10 +225,27 @@ class Qwen3BClient:
         self._yes_token_id = int(yes_ids[0])
         self._no_token_id = int(no_ids[0])
 
-    def prepare_frame_cache(self, rgb_head: np.ndarray | Image.Image, *, frame_id: int) -> None:
-        """缓存当前触发帧的图像预处理结果，便于同一帧内连续谓词复用。"""
-        self._cached_frame_id = int(frame_id)
-        self._cached_pil = _to_pil_rgb(rgb_head)
+    def prepare_frame_cache(
+        self,
+        rgb_head: np.ndarray | Image.Image,
+        *,
+        frame_id: int,
+        view_key: str = "head_camera:full",
+    ) -> None:
+        """缓存当前触发帧的图像预处理结果（支持 head/wrist/fk_ee_crop 多视角复用）。"""
+        fid = int(frame_id)
+        if self._cached_frame_id != fid:
+            self._cached_frame_id = fid
+            self._cached_views.clear()
+        pil = _to_pil_rgb(rgb_head)
+        self._cached_views[str(view_key)] = pil
+        if view_key == "head_camera:full":
+            self._cached_pil = pil
+
+    def get_cached_view(self, view_key: str, *, frame_id: int | None = None) -> Image.Image | None:
+        if frame_id is not None and self._cached_frame_id != int(frame_id):
+            return None
+        return self._cached_views.get(str(view_key))
 
     def eval_yn_predicate(
         self,
@@ -236,14 +254,22 @@ class Qwen3BClient:
         *,
         yes_threshold: float = 0.60,
         wrist_image: np.ndarray | Image.Image | None = None,
+        frame_id: int | None = None,
+        view_key: str | None = None,
     ) -> YNPredicateResult:
-        """单次前向受限 Yes/No Logits 推理（严禁调用 model.generate()）。"""
+        """单次前向受限 Yes/No Logits 推理（严禁调用 model.generate()；支持复用本帧视角缓存与 FK-ROI 裁剪）。"""
         import torch
 
         if self.model is None or self.processor is None:
             self.load()
 
-        pil_main = _to_pil_rgb(image)
+        pil_main = None
+        if view_key is not None:
+            pil_main = self.get_cached_view(view_key, frame_id=frame_id)
+        if pil_main is None:
+            pil_main = _to_pil_rgb(image)
+            if view_key is not None and frame_id is not None:
+                self.prepare_frame_cache(pil_main, frame_id=frame_id, view_key=view_key)
         images = [pil_main]
         content: list[dict[str, Any]] = [{"type": "image", "image": pil_main}]
         if wrist_image is not None:

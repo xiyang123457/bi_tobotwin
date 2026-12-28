@@ -37,31 +37,80 @@ def load_episodes_jsonl(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
     return records
 
 
+_GROUP_ALIASES = {
+    "G1_base_frozen": "G1_frozen_dp",
+    "G3_calib_typed_hardcut": "G3_calibrated_hardcut",
+    "G4_calib_typed_inpainting": "G4_calibrated_inpainting",
+}
+
+
+def _canonical_group(group: str) -> str:
+    return _GROUP_ALIASES.get(str(group), str(group))
+
+
+def _is_effective_recovery(rec: dict[str, Any]) -> bool:
+    if "effective_recovery_success" in rec:
+        return bool(rec["effective_recovery_success"])
+    return bool(rec.get("success")) and int(rec.get("num_triggers", 0)) > 0 and int(rec.get("primitive_steps", 0)) > 0
+
+
 def compute_group_metrics(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """按 (task, group) 聚合计算全部锁定定量指标。"""
+    """按 (task, group) 聚合计算全部锁定定量指标（v1.2：严禁把 non_recovery_drift_success 计入有效救回分子）。"""
     by_tg_test: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     by_tg_ood: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    by_tg_sanity: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
 
     for r in records:
         key = (str(r["task"]), str(r["group"]))
-        if str(r.get("split")) == "ood_unreachable":
+        sp = str(r.get("split", "")).lower()
+        if sp == "ood_unreachable":
             by_tg_ood[key].append(r)
+        elif sp in ("clean_sanity", "stage0_clean_sanity"):
+            by_tg_sanity[key].append(r)
         else:
             by_tg_test[key].append(r)
 
-    all_keys = sorted(set(by_tg_test.keys()) | set(by_tg_ood.keys()))
+    all_keys = sorted(set(by_tg_test.keys()) | set(by_tg_ood.keys()) | set(by_tg_sanity.keys()))
     summary: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
 
     for task, group in all_keys:
         t_rows = by_tg_test.get((task, group), [])
         o_rows = by_tg_ood.get((task, group), [])
+        s_rows = by_tg_sanity.get((task, group), [])
 
         sr = float(np.mean([1.0 if r["success"] else 0.0 for r in t_rows])) if t_rows else None
+        is_base_group = _canonical_group(group) == "G1_frozen_dp"
+        eff_sr = (
+            sr
+            if is_base_group
+            else (float(np.mean([1.0 if _is_effective_recovery(r) else 0.0 for r in t_rows])) if t_rows else None)
+        )
+        drift_cnt = sum(
+            1
+            for r in t_rows
+            if (not is_base_group)
+            and (
+                bool(r.get("non_recovery_drift_success"))
+                or (bool(r.get("success")) and int(r.get("num_triggers", 0)) == 0 and int(r.get("primitive_steps", 0)) == 0)
+            )
+        )
         avg_steps = float(np.mean([int(r["total_steps"]) for r in t_rows])) if t_rows else None
 
-        handoff_rows = [r for r in t_rows if int(r.get("num_triggers", 0)) > 0 and r.get("handoff_30step_survived") is not None]
+        handoff_rows = [
+            r
+            for r in t_rows
+            if int(r.get("num_triggers", 0)) > 0
+            and (r.get("survival_at_30") is not None or r.get("handoff_30step_survived") is not None)
+        ]
         survival_30 = (
-            float(np.mean([1.0 if r["handoff_30step_survived"] else 0.0 for r in handoff_rows]))
+            float(
+                np.mean(
+                    [
+                        1.0 if bool(r.get("survival_at_30") if r.get("survival_at_30") is not None else r.get("handoff_30step_survived")) else 0.0
+                        for r in handoff_rows
+                    ]
+                )
+            )
             if handoff_rows
             else None
         )
@@ -72,17 +121,34 @@ def compute_group_metrics(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
         )
 
         trig_rows = [r for r in t_rows if int(r.get("num_triggers", 0)) > 0]
-        latency_ms = (
-            float(np.mean([float(r["avg_system2_latency_ms"]) for r in trig_rows]))
-            if trig_rows
-            else 0.0
+        lat_vals = [float(r.get("mean_route_latency_ms", r.get("avg_system2_latency_ms", 0.0))) for r in trig_rows]
+        latency_ms = float(np.mean(lat_vals)) if lat_vals else 0.0
+        p95_lat_vals = [float(r.get("p95_route_latency_ms", r.get("mean_route_latency_ms", r.get("avg_system2_latency_ms", 0.0)))) for r in trig_rows]
+        p95_latency_ms = float(np.percentile(p95_lat_vals, 95)) if p95_lat_vals else 0.0
+
+        zero_harm = (
+            float(
+                np.mean(
+                    [
+                        1.0 if (bool(r.get("success")) and int(r.get("num_triggers", 0)) == 0) else 0.0
+                        for r in s_rows
+                    ]
+                )
+            )
+            if s_rows
+            else None
         )
 
         safe_abst = (
             float(
                 np.mean(
                     [
-                        1.0 if (bool(r.get("aborted_safely")) and int(r.get("secondary_collision_count", 0)) == 0) else 0.0
+                        1.0
+                        if (
+                            bool(r.get("safe_abort") if r.get("safe_abort") is not None else r.get("aborted_safely"))
+                            and int(r.get("secondary_collision_count", 0)) == 0
+                        )
+                        else 0.0
                         for r in o_rows
                     ]
                 )
@@ -96,21 +162,32 @@ def compute_group_metrics(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
             else None
         )
 
-        all_rows = t_rows + o_rows
+        all_rows = t_rows + o_rows + s_rows
         max_vram = max((float(r.get("peak_vram_gb", 0.0)) for r in all_rows), default=0.0)
         pb_hashes = sorted({str(r.get("playbook_sha256")) for r in all_rows if r.get("playbook_sha256")})
-        dp_hashes = sorted({str(r.get("dp_ckpt_sha256")) for r in all_rows if r.get("dp_ckpt_sha256")})
+        dp_hashes = sorted(
+            {str(r.get("ckpt_sha256") or r.get("dp_ckpt_sha256")) for r in all_rows if (r.get("ckpt_sha256") or r.get("dp_ckpt_sha256"))}
+        )
         max_steps_set = sorted({int(r.get("max_steps", 0)) for r in all_rows})
+        veto_total = sum(int(r.get("physical_veto_hits", 0)) for r in t_rows)
+        vlm_total = sum(int(r.get("vlm_calls_total", 0)) for r in t_rows)
 
         summary[task][group] = {
             "n_test": len(t_rows),
             "n_ood": len(o_rows),
+            "n_clean_sanity": len(s_rows),
             "SR": None if sr is None else round(sr, 4),
+            "Effective_SR": None if eff_sr is None else round(eff_sr, 4),
+            "non_recovery_drift_count": int(drift_cnt),
             "Survival_at_30": None if survival_30 is None else round(survival_30, 4),
             "PeakHandoffAcc": None if peak_acc is None else round(peak_acc, 4),
             "Latency_ms": round(latency_ms, 2),
+            "P95Latency_ms": round(p95_latency_ms, 2),
+            "ZeroHarmRetention": None if zero_harm is None else round(zero_harm, 4),
             "SafeAbstentionRate": None if safe_abst is None else round(safe_abst, 4),
             "OODCollisionRate": None if ood_collision_rate is None else round(ood_collision_rate, 4),
+            "physical_veto_hits_total": int(veto_total),
+            "vlm_calls_total": int(vlm_total),
             "avg_steps": None if avg_steps is None else round(avg_steps, 2),
             "max_peak_vram_gb": round(max_vram, 3),
             "playbook_sha256": pb_hashes,
@@ -123,14 +200,15 @@ def compute_group_metrics(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
 def check_fairness_invariants(summary: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
     warnings: list[str] = []
     for task, groups in summary.items():
+        by_canon = {_canonical_group(g): m for g, m in groups.items()}
         dp_sets = {g: tuple(m["dp_ckpt_sha256"]) for g, m in groups.items() if m["dp_ckpt_sha256"]}
         if len(set(dp_sets.values())) > 1:
-            warnings.append(f"[FAIRNESS] {task}: 各实验组 dp_ckpt_sha256 不一致: {dp_sets}")
+            warnings.append(f"[FAIRNESS] {task}: 各实验组 ckpt_sha256 不一致: {dp_sets}")
         ms_sets = {g: tuple(m["max_steps"]) for g, m in groups.items() if m["max_steps"]}
         if len(set(ms_sets.values())) > 1:
             warnings.append(f"[FAIRNESS] {task}: 各实验组 max_steps 不一致: {ms_sets}")
-        if "G3_calibrated_hardcut" in groups and "G4_calibrated_inpainting" in groups:
-            if groups["G3_calibrated_hardcut"]["playbook_sha256"] != groups["G4_calibrated_inpainting"]["playbook_sha256"]:
+        if "G3_calibrated_hardcut" in by_canon and "G4_calibrated_inpainting" in by_canon:
+            if by_canon["G3_calibrated_hardcut"]["playbook_sha256"] != by_canon["G4_calibrated_inpainting"]["playbook_sha256"]:
                 warnings.append(f"[FAIRNESS] {task}: G3 与 G4 未共享完全同一份冻结 playbook_sha256")
         for g, m in groups.items():
             if m["max_peak_vram_gb"] > 15.0:
@@ -139,32 +217,43 @@ def check_fairness_invariants(summary: dict[str, dict[str, dict[str, Any]]]) -> 
 
 
 def evaluate_gate1_stage0(task_metrics: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """按 mvp_spec_for_ai.md 5 节执行 Gate 1（Stage 0 单任务探路）自动裁决。"""
-    g2 = task_metrics.get("G2_static_blind_hardcut")
-    g3 = task_metrics.get("G3_calibrated_hardcut")
-    g4 = task_metrics.get("G4_calibrated_inpainting")
+    """按 mvp_spec_for_ai_v1_2.md 5 节执行 Gate 1（Stage 0 单任务探路）自动裁决。"""
+    by_canon = {_canonical_group(g): m for g, m in task_metrics.items()}
+    g2 = by_canon.get("G2_static_blind_hardcut")
+    g3 = by_canon.get("G3_calibrated_hardcut")
+    g4 = by_canon.get("G4_calibrated_inpainting")
     if not (g2 and g3 and g4):
         return {"verdict": "INCOMPLETE", "reasons": ["缺少 G2 / G3 / G4 完整结果"]}
 
-    sr_g2 = float(g2["SR"] or 0.0)
-    sr_g3 = float(g3["SR"] or 0.0)
+    sr_g2 = float(g2.get("Effective_SR") if g2.get("Effective_SR") is not None else (g2["SR"] or 0.0))
+    sr_g3 = float(g3.get("Effective_SR") if g3.get("Effective_SR") is not None else (g3["SR"] or 0.0))
+    sr_g4 = float(g4.get("Effective_SR") if g4.get("Effective_SR") is not None else (g4["SR"] or 0.0))
+    delta_g4_g2 = sr_g4 - sr_g2
     delta_g3_g2 = sr_g3 - sr_g2
 
     acc_g3 = g3["PeakHandoffAcc"]
     acc_g4 = g4["PeakHandoffAcc"]
     surv_g3 = g3["Survival_at_30"]
     surv_g4 = g4["Survival_at_30"]
+    lat_g4 = float(g4.get("Latency_ms") or 0.0)
+    zh_g4 = g4.get("ZeroHarmRetention")
+    vram_g4 = float(g4.get("max_peak_vram_gb") or 0.0)
 
     acc_improved = (acc_g3 is not None and acc_g4 is not None and acc_g3 > 0 and acc_g4 <= 0.70 * acc_g3)
     surv_improved = (surv_g3 is not None and surv_g4 is not None and surv_g4 > surv_g3)
+    lat_ok = lat_g4 < 100.0
+    zh_ok = (zh_g4 is None) or (float(zh_g4) >= 1.0 - 1e-9)
+    vram_ok = vram_g4 <= 15.0
 
     reasons: list[str] = [
-        f"SR(G3) - SR(G2) = {delta_g3_g2:+.2%} (G3={sr_g3:.2%}, G2={sr_g2:.2%})",
+        f"Effective_SR(G4) - Effective_SR(G2) = {delta_g4_g2:+.2%} (G4={sr_g4:.2%}, G3={sr_g3:.2%}, G2={sr_g2:.2%})",
+        f"Effective_SR(G3) - Effective_SR(G2) = {delta_g3_g2:+.2%}",
         f"PeakHandoffAcc: G3={acc_g3}, G4={acc_g4}",
         f"Survival@30: G3={surv_g3}, G4={surv_g4}",
+        f"MeanLatency(G4)={lat_g4:.1f}ms (<100ms={lat_ok}), ZeroHarm(G4)={zh_g4}, PeakVRAM(G4)={vram_g4:.2f}GB",
     ]
 
-    if delta_g3_g2 >= 0.20 and acc_improved and surv_improved:
+    if delta_g4_g2 >= 0.20 and acc_improved and surv_improved and lat_ok and zh_ok and vram_ok:
         return {"verdict": "PASS", "reasons": reasons}
     if delta_g3_g2 <= 0.05 or (not acc_improved and not surv_improved):
         return {"verdict": "HARD_STOP", "reasons": reasons}
