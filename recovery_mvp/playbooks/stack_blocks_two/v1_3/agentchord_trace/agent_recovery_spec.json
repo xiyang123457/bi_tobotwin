@@ -1,0 +1,221 @@
+{
+  "recovery_branches": [
+    {
+      "node_id": "S1_pick_red_block",
+      "failure_mode": "empty_grasp_or_missed_red_block",
+      "monitor_question_yn": "Is the robot gripper empty or closed without holding the red block after attempting to grasp it?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "empty_grasp",
+        "stall",
+        "oscillation"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "release_and_retreat",
+          "args": {}
+        },
+        {
+          "primitive": "yield_to_safe",
+          "args": {}
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "target_qpos": "$stage_anchor_qpos"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S1_pick_red_block",
+      "failure_mode": "red_block_nudged_out_of_basin",
+      "monitor_question_yn": "Has the ungrasped red block been nudged away from the primary grasping region on the left side of the table?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "slip",
+        "dp_high_variance"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "release_and_retreat",
+          "args": {}
+        },
+        {
+          "primitive": "push_to_region",
+          "args": {
+            "object_xyz": "$obj_3d_xyz",
+            "target_xyz": "$stage_basin_center"
+          }
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "target_qpos": "$stage_anchor_qpos"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S2_place_red_block_center",
+      "failure_mode": "red_block_slipped_during_transport",
+      "monitor_question_yn": "Has the red block slipped out of the gripper onto the table before reaching the center?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "slip",
+        "empty_grasp"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "release_and_retreat",
+          "args": {}
+        },
+        {
+          "primitive": "yield_to_safe",
+          "args": {}
+        },
+        {
+          "primitive": "push_to_region",
+          "args": {
+            "object_xyz": "$obj_3d_xyz",
+            "target_xyz": "$stage_basin_center"
+          }
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "target_qpos": "$stage_anchor_qpos"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S2_place_red_block_center",
+      "failure_mode": "oscillation_during_center_placement",
+      "monitor_question_yn": "Is the robot arm oscillating or stalling while holding the red block over the table?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "oscillation",
+        "stall",
+        "dp_high_variance"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "yield_to_safe",
+          "args": {}
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "target_xyz": "$stage_basin_center"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S3_pick_green_block",
+      "failure_mode": "empty_grasp_or_stall_on_green_block",
+      "monitor_question_yn": "Is the robot gripper empty or stalling while trying to grasp the green block?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "empty_grasp",
+        "stall",
+        "oscillation"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "release_and_retreat",
+          "args": {}
+        },
+        {
+          "primitive": "yield_to_safe",
+          "args": {}
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "target_qpos": "$stage_anchor_qpos"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S3_pick_green_block",
+      "failure_mode": "green_block_displaced_from_basin",
+      "monitor_question_yn": "Has the ungrasped green block been pushed out of the grasping basin or toward the table boundary?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "slip",
+        "dp_high_variance"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "release_and_retreat",
+          "args": {}
+        },
+        {
+          "primitive": "push_to_region",
+          "args": {
+            "object_xyz": "$obj_3d_xyz",
+            "target_xyz": "$stage_basin_center"
+          }
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "target_qpos": "$stage_anchor_qpos"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S4_stack_green_on_red",
+      "failure_mode": "green_block_dropped_or_toppled",
+      "monitor_question_yn": "Has the green block slipped from the gripper or toppled off the red block onto the table?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "slip",
+        "empty_grasp"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "release_and_retreat",
+          "args": {}
+        },
+        {
+          "primitive": "yield_to_safe",
+          "args": {}
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "target_qpos": "$stage_anchor_qpos"
+          }
+        }
+      ]
+    },
+    {
+      "node_id": "S4_stack_green_on_red",
+      "failure_mode": "stacking_alignment_oscillation",
+      "monitor_question_yn": "Is the robot gripper oscillating or hesitating above the red block while still holding the green block?",
+      "monitor_camera": "head_camera",
+      "trigger_anomalies": [
+        "oscillation",
+        "stall",
+        "dp_high_variance"
+      ],
+      "primitive_plan": [
+        {
+          "primitive": "yield_to_safe",
+          "args": {}
+        },
+        {
+          "primitive": "align_to_pose",
+          "args": {
+            "target_xyz": "$goal_3d_xyz"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "task": "stack_blocks_two",
+  "split": "clean_sanity",
+  "env_mode": "demo_clean",
+  "count": 5,
+  "seeds": [
+    1000,
+    1001,
+    1002,
+    1004,
+    1006
+  ],
+  "sha256": "7a61b932d4a54ea4b4d5ef8986d40cac4a81653a085f5f9cb2a7367c843f877d",
+  "readonly": true
+}

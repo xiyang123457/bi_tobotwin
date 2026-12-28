@@ -1,0 +1,76 @@
+{
+  "task_name": "stack_blocks_two",
+  "nodes": [
+    {
+      "node_id": "S1_pick_red_block",
+      "subgoal": "Approach, grasp, and lift the red block from its initial position on the left side of the table.",
+      "target_object_description": "red cubic block located on the left side of the tabletop",
+      "preconditions": [
+        "robot gripper is open and empty",
+        "red block is visible and unobstructed on the left side of the table"
+      ],
+      "postconditions": [
+        "red block is securely grasped by the robot gripper",
+        "red block is lifted clear of the tabletop"
+      ]
+    },
+    {
+      "node_id": "S2_place_red_block_center",
+      "subgoal": "Move the grasped red block to the center of the table and release it stably.",
+      "target_object_description": "red cubic block held in gripper and the open center region of the tabletop",
+      "preconditions": [
+        "red block is securely grasped by the robot gripper",
+        "center area of the table is clear of obstacles"
+      ],
+      "postconditions": [
+        "red block is resting stably at the center of the table",
+        "robot gripper is open, empty, and retracted clear of the red block"
+      ]
+    },
+    {
+      "node_id": "S3_pick_green_block",
+      "subgoal": "Approach, grasp, and lift the green block from the tabletop.",
+      "target_object_description": "green cubic block located on the lower-left side of the tabletop",
+      "preconditions": [
+        "red block is stably placed at the center of the table",
+        "robot gripper is open and empty",
+        "green block is visible and unobstructed on the table"
+      ],
+      "postconditions": [
+        "green block is securely grasped by the robot gripper",
+        "green block is lifted clear of the tabletop"
+      ]
+    },
+    {
+      "node_id": "S4_stack_green_on_red",
+      "subgoal": "Move the grasped green block above the red block at the center of the table, align it, and release it to stack on top.",
+      "target_object_description": "green cubic block held in gripper and the top surface of the red cubic block at the center of the table",
+      "preconditions": [
+        "green block is securely grasped by the robot gripper",
+        "red block is resting stably at the center of the table with its top face clear"
+      ],
+      "postconditions": [
+        "green block is resting stably on top of the red block",
+        "both blocks form a stable two-block stack at the center of the table",
+        "robot gripper is open, empty, and retracted clear of the stack"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "S1_pick_red_block",
+      "to": "S2_place_red_block_center",
+      "transition": "red block is grasped and lifted off the table"
+    },
+    {
+      "from": "S2_place_red_block_center",
+      "to": "S3_pick_green_block",
+      "transition": "red block is placed at the center of the table and gripper is empty"
+    },
+    {
+      "from": "S3_pick_green_block",
+      "to": "S4_stack_green_on_red",
+      "transition": "green block is grasped and lifted off the table"
+    }
+  ]
+}

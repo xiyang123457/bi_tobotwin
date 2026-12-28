@@ -1,0 +1,20 @@
+{
+  "task": "stack_blocks_two",
+  "split": "calib",
+  "env_mode": "demo_clean",
+  "count": 10,
+  "seeds": [
+    1003,
+    1005,
+    1007,
+    1008,
+    1010,
+    1012,
+    1013,
+    1016,
+    1017,
+    1020
+  ],
+  "sha256": "075a039615c2c3beb727fced859a4f4f9c0abae39a70f29b842ca42510f08dd5",
+  "readonly": false
+}
