@@ -118,3 +118,14 @@
 27. **稳态持物“相邻步 vs 整窗跨度”误判，以及 `v1.1` 纯白桌面暴露的“静默徘徊漏报”瓶颈**
     - **稳态持物窗口教训（已修复）**：若稳态持物仅检查相邻步变化 `|w[t] - w[t-1]| < 0.002 m`，慢速空抓合拢（如 `0.0018 m/step`）会在合爪中途误判进入稳态持物、随后立即误报 `slip` 并诱发阶段误跳。已升级为检查整个 6 步稳态窗跨度 `max(W) - min(W) < 0.002 m` + 阶段锚点关节距离保护，彻底消除慢速合爪误报。
     - **新暴露核心瓶颈（8/9 失败局静默超时 `trig=0`）**：消除所有误报后，`v1.1` 在 `demo_clean` 11 种子上实现了 `2/2 (100%)` 零误伤，但 9 个失败种子中有 **8/9** 全程 800 步 `num_triggers=0` 未触发一次恢复（四组有效救活均为 **`0/9`**）。根因有三：① `--tau_var 0.12` 沿用了经验占位值，从未按规范 `Q95(demo_sigma_dp) * 1.25` 从 `200.ckpt` 训练集真实标定（实测 `200.ckpt` 的 `sigma_dp` 约 `0.015–0.04`，`0.12` 偏高约 `3–6×` 导致 `dp_high_variance` 完全失聪）；② 底座 DP 失败时常表现为在物体/交接区微幅来回徘徊（整窗 `||dq||_inf > 0.015 rad`），既不完全静止也不空抓，逃过了全部纯本体硬规则；③ 唯一触发恢复的 `seed=1008` 虽使 `PeakHandoffAcc` 从 `296.49` 降至 `219.64 rad/s²`（`-25.92%`），但 4 次 Reset-to-Basin 后仍死于 `max_retry_exceeded`，提示 100 条演示训出的冻结 DP 自身吸引域窄，需在「真实标定 `tau_var` + 合法进展心跳触发」与「升级更强冻结 VLA 底座（如 `π0` / `RDT-1B`）」之间做架构决策。
+
+---
+
+## 八、`v1.2` Gate 0A 实测新发现与 Gate 0B 前置防雷（2026-12-28）
+
+28. **`Qwen2.5-VL-3B` 2D 框自回归定位（`locate_target_2d`）单次耗时 `~958–975 ms`，与 `< 100 ms` 路由延迟目标的张力**
+    - 现象：Gate 0A `seed=1008` 实机验证中，`empty_gripper` 物理否决本身在 `< 1 ms` 完成且 `vlm_ask_yes_no_calls=0`（彻底根除 4.126 mm 空爪持物幻觉）；但一旦命中规则需要 `geometry_cond` 或 `$obj_3d_xyz`（如 `push_to_region`），调用 `locate_target_2d()` 执行 `model.generate(max_new_tokens=32)` 仍耗时 `958–975 ms`。
+    - 对策：Gate 0B 需分别实测 `eval_yn_predicate`（单次前向 `< 80 ms`）与 `locate_target_2d` 耗时，优先仅在必需推回物体时才触发 2D 定位，或在 Gate 0B 评估压缩 2D 定位生成长度/轻量合法定位优化，避免触碰 Gate 1 `< 100 ms` 延迟红线。
+29. **服务器 04 `robotwin_mvp` 缺失 `pytorch3d` 与 `RoboTwin/envs/camera/camera.py` `fps()` 直接 `exit()` 坑**
+    - 现象：`robotwin_mvp` 锁定 `torch 2.5.1+cu124`（防破坏 `curobo`）且未安装 `pytorch3d`；但 `camera.py` 第 39 行在无 `pytorch3d` 时调用 `fps()` 会直接 `exit()`。
+    - 解法：采集 `stack_blocks_two` 演示与编写 `FrozenDP3Runner` 时，直接基于合法 `depth_head + cam_intrinsics_head + cam_extrinsics_head`（已审计 `camera.py` `get_pcd()` 零 GT mask）+ 固定工作空间框 `[[-0.6, -0.35, 0.7401], [0.6, 0.35, 2.0]]` + 纯 PyTorch GPU FPS 下采样实现 1024 点点云，严禁升级 `torch / bitsandbytes / numpy / transformers`，且严禁让 `FrozenDP3Runner` 读取未经 Guard 1B 核验的 HDF5 `demo_pointcloud`。
