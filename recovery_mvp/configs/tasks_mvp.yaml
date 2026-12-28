@@ -1,5 +1,5 @@
 # ==============================================================================
-# MVP Task Registry (v1.2: Stage 0 DP3 + stack_blocks_two; handover_block kept for regression)
+# MVP Task Registry (v1.3: Stage 0 DP3-XYZRGB + stack_blocks_two demo_clean; handover_block kept for regression)
 # ==============================================================================
 schema_version: "1.2"
 
@@ -25,16 +25,16 @@ tasks:
     max_steps: 800
     verify_max_steps_against_robotwin: false
     demo_collection:
-      env_mode: "clean_plus_randomized"
+      env_mode: "demo_clean"
       num_demos: 100
       cameras: ["head_camera", "left_camera", "right_camera"]
     gate0_clean_eval:
-      env_mode: "demo_randomized"
+      env_mode: "demo_clean"
       num_seeds: 20
       min_success_rate: 0.35
       max_success_rate: 0.75
     stage0_splits:
-      env_mode: "demo_randomized"
+      env_mode: "demo_clean"
       calib_file: "recovery_mvp/configs/seeds/stack_blocks_two_stage0_calib.json"
       test_file: "recovery_mvp/configs/seeds/stack_blocks_two_stage0_test.json"
       clean_sanity_file: "recovery_mvp/configs/seeds/stack_blocks_two_stage0_clean_sanity.json"

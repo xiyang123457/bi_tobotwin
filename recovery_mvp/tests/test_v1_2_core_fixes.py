@@ -72,7 +72,7 @@ def _make_obs(
 # 修复 1：持续低效振荡检测 + 真实 tau_var 标定 + random.seed(seed) 跨回合隔离
 # ==============================================================================
 def test_v1_2_oscillation_detector_triggers_sustained_and_ignores_transient() -> None:
-    assert CONSTANTS["mvp_version"] == "v1.2"
+    assert CONSTANTS["mvp_version"] in ("v1.2", "v1.3")
     assert CONSTANTS["schema_version"] == "1.2"
     det = DualSourceAnomalyDetector.from_constants(CONSTANTS, tau_var=0.05)
     assert det.osc_window_steps == 35

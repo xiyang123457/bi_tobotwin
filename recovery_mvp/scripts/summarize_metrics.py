@@ -126,6 +126,36 @@ def compute_group_metrics(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
         p95_lat_vals = [float(r.get("p95_route_latency_ms", r.get("mean_route_latency_ms", r.get("avg_system2_latency_ms", 0.0)))) for r in trig_rows]
         p95_latency_ms = float(np.percentile(p95_lat_vals, 95)) if p95_lat_vals else 0.0
 
+        dec_lat_vals = [
+            float(r.get("mean_decision_latency_ms", r.get("mean_route_latency_ms", r.get("avg_system2_latency_ms", 0.0))))
+            for r in trig_rows
+        ]
+        dec_latency_ms = float(np.mean(dec_lat_vals)) if dec_lat_vals else 0.0
+        p95_dec_lat_vals = [
+            float(
+                r.get(
+                    "p95_decision_latency_ms",
+                    r.get("mean_decision_latency_ms", r.get("p95_route_latency_ms", r.get("mean_route_latency_ms", 0.0))),
+                )
+            )
+            for r in trig_rows
+        ]
+        p95_dec_latency_ms = float(np.percentile(p95_dec_lat_vals, 95)) if p95_dec_lat_vals else 0.0
+
+        g2d_rows = [
+            r
+            for r in t_rows
+            if int(r.get("grounding_2d_calls_total", 0)) > 0 or float(r.get("mean_grounding_2d_latency_ms", 0.0)) > 0.0
+        ]
+        g2d_lat_vals = [float(r.get("mean_grounding_2d_latency_ms", 0.0)) for r in g2d_rows]
+        g2d_latency_ms = float(np.mean(g2d_lat_vals)) if g2d_lat_vals else 0.0
+        p95_g2d_lat_vals = [
+            float(r.get("p95_grounding_2d_latency_ms", r.get("mean_grounding_2d_latency_ms", 0.0)))
+            for r in g2d_rows
+        ]
+        p95_g2d_latency_ms = float(np.percentile(p95_g2d_lat_vals, 95)) if p95_g2d_lat_vals else 0.0
+        g2d_calls_total = sum(int(r.get("grounding_2d_calls_total", 0)) for r in t_rows)
+
         zero_harm = (
             float(
                 np.mean(
@@ -183,6 +213,13 @@ def compute_group_metrics(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "PeakHandoffAcc": None if peak_acc is None else round(peak_acc, 4),
             "Latency_ms": round(latency_ms, 2),
             "P95Latency_ms": round(p95_latency_ms, 2),
+            "mean_route_latency_ms": round(latency_ms, 2),
+            "p95_route_latency_ms": round(p95_latency_ms, 2),
+            "RouteDecisionLatency_ms": round(dec_latency_ms, 2),
+            "P95RouteDecisionLatency_ms": round(p95_dec_latency_ms, 2),
+            "Grounding2DLatency_ms": round(g2d_latency_ms, 2),
+            "P95Grounding2DLatency_ms": round(p95_g2d_latency_ms, 2),
+            "grounding_2d_calls_total": int(g2d_calls_total),
             "ZeroHarmRetention": None if zero_harm is None else round(zero_harm, 4),
             "SafeAbstentionRate": None if safe_abst is None else round(safe_abst, 4),
             "OODCollisionRate": None if ood_collision_rate is None else round(ood_collision_rate, 4),
@@ -216,8 +253,13 @@ def check_fairness_invariants(summary: dict[str, dict[str, dict[str, Any]]]) -> 
     return warnings
 
 
-def evaluate_gate1_stage0(task_metrics: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """按 mvp_spec_for_ai_v1_2.md 5 节执行 Gate 1（Stage 0 单任务探路）自动裁决。"""
+def evaluate_gate1_stage0(
+    task_metrics: dict[str, dict[str, Any]],
+    *,
+    decision_latency_max_ms: float = 100.0,
+    grounding_2d_latency_obs_max_ms: float = 1200.0,
+) -> dict[str, Any]:
+    """按 mvp_spec_for_ai_v1_3.md 5 节执行 Gate 1（Stage 0 单任务探路）双口径延迟独立判定与自动裁决。"""
     by_canon = {_canonical_group(g): m for g, m in task_metrics.items()}
     g2 = by_canon.get("G2_static_blind_hardcut")
     g3 = by_canon.get("G3_calibrated_hardcut")
@@ -235,13 +277,18 @@ def evaluate_gate1_stage0(task_metrics: dict[str, dict[str, Any]]) -> dict[str, 
     acc_g4 = g4["PeakHandoffAcc"]
     surv_g3 = g3["Survival_at_30"]
     surv_g4 = g4["Survival_at_30"]
-    lat_g4 = float(g4.get("Latency_ms") or 0.0)
+    dec_lat_g4 = float(g4.get("RouteDecisionLatency_ms", g4.get("Latency_ms") or 0.0))
+    g2d_lat_g4 = float(g4.get("Grounding2DLatency_ms") or 0.0)
+    g2d_calls_g4 = int(g4.get("grounding_2d_calls_total") or 0)
+    total_lat_g4 = float(g4.get("mean_route_latency_ms", g4.get("Latency_ms") or 0.0))
+    p95_total_lat_g4 = float(g4.get("p95_route_latency_ms", g4.get("P95Latency_ms") or 0.0))
     zh_g4 = g4.get("ZeroHarmRetention")
     vram_g4 = float(g4.get("max_peak_vram_gb") or 0.0)
 
     acc_improved = (acc_g3 is not None and acc_g4 is not None and acc_g3 > 0 and acc_g4 <= 0.70 * acc_g3)
     surv_improved = (surv_g3 is not None and surv_g4 is not None and surv_g4 > surv_g3)
-    lat_ok = lat_g4 < 100.0
+    dec_lat_ok = dec_lat_g4 < float(decision_latency_max_ms)
+    g2d_lat_ok = g2d_lat_g4 < float(grounding_2d_latency_obs_max_ms)
     zh_ok = (zh_g4 is None) or (float(zh_g4) >= 1.0 - 1e-9)
     vram_ok = vram_g4 <= 15.0
 
@@ -250,14 +297,21 @@ def evaluate_gate1_stage0(task_metrics: dict[str, dict[str, Any]]) -> dict[str, 
         f"Effective_SR(G3) - Effective_SR(G2) = {delta_g3_g2:+.2%}",
         f"PeakHandoffAcc: G3={acc_g3}, G4={acc_g4}",
         f"Survival@30: G3={surv_g3}, G4={surv_g4}",
-        f"MeanLatency(G4)={lat_g4:.1f}ms (<100ms={lat_ok}), ZeroHarm(G4)={zh_g4}, PeakVRAM(G4)={vram_g4:.2f}GB",
+        f"RouteDecisionLatency(G4)={dec_lat_g4:.1f}ms (<{decision_latency_max_ms:.1f}ms={dec_lat_ok})",
+        f"Grounding2DLatency(G4)={g2d_lat_g4:.1f}ms (<{grounding_2d_latency_obs_max_ms:.1f}ms={g2d_lat_ok}, calls={g2d_calls_g4})",
+        f"TotalRouteLatency(G4): mean_route_latency_ms={total_lat_g4:.1f}ms, p95_route_latency_ms={p95_total_lat_g4:.1f}ms",
+        f"ZeroHarm(G4)={zh_g4}, PeakVRAM(G4)={vram_g4:.2f}GB",
     ]
+    latency_checks = {
+        "route_decision_ok": dec_lat_ok,
+        "grounding_2d_ok": g2d_lat_ok,
+    }
 
-    if delta_g4_g2 >= 0.20 and acc_improved and surv_improved and lat_ok and zh_ok and vram_ok:
-        return {"verdict": "PASS", "reasons": reasons}
+    if delta_g4_g2 >= 0.20 and acc_improved and surv_improved and dec_lat_ok and g2d_lat_ok and zh_ok and vram_ok:
+        return {"verdict": "PASS", "reasons": reasons, "latency_checks": latency_checks}
     if delta_g3_g2 <= 0.05 or (not acc_improved and not surv_improved):
-        return {"verdict": "HARD_STOP", "reasons": reasons}
-    return {"verdict": "FIX", "reasons": reasons}
+        return {"verdict": "HARD_STOP", "reasons": reasons, "latency_checks": latency_checks}
+    return {"verdict": "FIX", "reasons": reasons, "latency_checks": latency_checks}
 
 
 def evaluate_gate2_stage1(summary: dict[str, dict[str, dict[str, Any]]]) -> dict[str, Any]:
@@ -309,17 +363,22 @@ def evaluate_gate2_stage1(summary: dict[str, dict[str, dict[str, Any]]]) -> dict
 
 def format_markdown_table(summary: dict[str, dict[str, dict[str, Any]]]) -> str:
     lines = [
-        "| Task | Group | Test N | SR | Survival@30 | PeakHandoffAcc | Latency (ms) | SafeAbstention | Peak VRAM (GB) |",
-        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| Task | Group | Test N | SR | Eff_SR | Survival@30 | PeakHandoffAcc | DecLat (ms) | G2DLat (ms) | TotalLat mean/p95 (ms) | SafeAbstention | Peak VRAM (GB) |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for task, gm in summary.items():
         for group, m in gm.items():
             sr_s = f"{m['SR'] * 100:.1f}%" if m["SR"] is not None else "-"
+            eff_s = f"{m['Effective_SR'] * 100:.1f}%" if m.get("Effective_SR") is not None else "-"
             sv_s = f"{m['Survival_at_30'] * 100:.1f}%" if m["Survival_at_30"] is not None else "-"
             ac_s = f"{m['PeakHandoffAcc']:.2f}" if m["PeakHandoffAcc"] is not None else "-"
             ab_s = f"{m['SafeAbstentionRate'] * 100:.1f}%" if m["SafeAbstentionRate"] is not None else "-"
+            dec_l = float(m.get("RouteDecisionLatency_ms", m.get("Latency_ms", 0.0)))
+            g2d_l = float(m.get("Grounding2DLatency_ms", 0.0))
+            tot_m = float(m.get("mean_route_latency_ms", m.get("Latency_ms", 0.0)))
+            tot_p95 = float(m.get("p95_route_latency_ms", m.get("P95Latency_ms", 0.0)))
             lines.append(
-                f"| {task} | {group} | {m['n_test']} | {sr_s} | {sv_s} | {ac_s} | {m['Latency_ms']:.1f} | {ab_s} | {m['max_peak_vram_gb']:.2f} |"
+                f"| {task} | {group} | {m['n_test']} | {sr_s} | {eff_s} | {sv_s} | {ac_s} | {dec_l:.1f} | {g2d_l:.1f} | {tot_m:.1f}/{tot_p95:.1f} | {ab_s} | {m['max_peak_vram_gb']:.2f} |"
             )
     return "\n".join(lines)
 

@@ -1,10 +1,10 @@
-# EXP_PLAN.md — `bi_tobotwin` 研究假设、实验队列与止损门禁（v1.2）
+# EXP_PLAN.md — `bi_tobotwin` 研究假设、实验队列与止损门禁（v1.3）
 
 > **完整设计依据**：
-> - 人看版 MVP 计划书：[docs/mvp_implementation_plan_v1_2.md](docs/mvp_implementation_plan_v1_2.md)
-> - AI 专用工程规范书：[docs/mvp_spec_for_ai_v1_2.md](docs/mvp_spec_for_ai_v1_2.md)
+> - AI 专用工程规范书：[docs/mvp_spec_for_ai_v1_3.md](docs/mvp_spec_for_ai_v1_3.md)
+> - 历史归档规范书：[docs/mvp_spec_for_ai_v1_2.md](docs/mvp_spec_for_ai_v1_2.md)
 > - 目标会议：**IROS 2027**（截稿日期：**2027-03-01**）。
-> 本文件面向新对话与 `/remote-exp-loop`，提供精简、可直接执行的 `v1.2` 实验队列与定量 Go / Fix / Stop 决策线。
+> 本文件面向新对话与 `/remote-exp-loop`，提供精简、可直接执行的 `v1.3` 实验队列与定量 Go / Fix / Stop 决策线。
 
 ---
 
@@ -16,40 +16,40 @@
 
 ---
 
-## 2. `v1.2` 串行实验执行队列（`Gate 0A → Gate 0B → Gate 1 → Gate 2`）
+## 2. `v1.3` 串行实验执行队列（`Gate 0A → Gate 0B → Gate 1 → Gate 2`）
 
-> **核心配置锁定**：System 2 锁定已缓存离线秒加载的 **`Qwen/Qwen2.5-VL-3B-Instruct`（4-bit `bnb_nf4`）**（暂不做 4B/7B/8B 对比）；System 3 锁定本地 Windows 调用 **`Gemini 4 Neon (Medium)`**；单进程在线显存红线 **`<= 15.0 GB`**（服务器 04 仅 GPU 0 / GPU 1，大文件一律存 `/mnt/sda/students/yangxi`）。公开现成 VLA 底座（`RDT-1B` / `cotrain_ckpt`）全部延后至 Gate 1 过关后再议。
+> **核心配置锁定（选项 A 立即止血）**：System 1 锁定冻结 **`DP3-XYZRGB`（6D 点云：XYZ + RGB `[0,1]`，1024 点纯 PyTorch FPS，动作切片 `full[2:8]` + EMA）** on **`stack_blocks_two`（`demo_clean` 100 条：复用已采 11 条 + 补采 89 条）**；System 2 锁定 **`Qwen/Qwen2.5-VL-3B-Instruct`（4-bit `bnb_nf4`，`HF_HUB_OFFLINE=1`）**；System 3 锁定本地 Windows 调用 **`Gemini 4 Neon (Medium)`**；单进程在线显存红线 **`<= 15.0 GB`**（服务器 04 仅 GPU 0 / GPU 1，大文件一律存 `/mnt/sda/students/yangxi`）。选项 C（公开 VLA 底座 `RDT-1B` / `cotrain_ckpt`）严格延后至 Gate 1 绿灯 PASS 后解锁。
 
-### 队列 A（Gate 0A）：遗留扫测核查 + `v1.2` 3 项跨底座通用框架修复与回归
-1. **核查远端状态**：服务器 04 先查 `nvidia-smi` 确认无残留进程，汇总 `/mnt/sda/students/yangxi/tmp/dp_ckpt_sweep/` 最终 `50/100/150.ckpt` 结果至 `EXP_LEDGER.md`。
-2. **落地 3 项通用修复**（详细代码契约见 `docs/mvp_spec_for_ai_v1_2.md` 第 3 节）：
-   - **修复 1**：`anomaly_detector.py` 新增持续低效振荡（`oscillation`）检测 + 真正启用演示集标定 `tau_var = Q95(demo_sigma_dp) * 1.25` + `run_eval.py` 补齐 `random.seed(seed)` 跨回合隔离；
-   - **修复 2**：Schema `v1.2` 模态分流（`proprio_only` / `veto_then_vlm` / `vlm_only`）+ `< 1 ms` 物理一票否决（`require_non_empty_gripper` + `max_ee_to_obj_dist_m`）+ 腕部/`fk_ee_crop` 局部聚焦 + 路由器惰性短路；
-   - **修复 3**：`demo_keyframe_extractor.py` 按阶段主动臂/合法 RGB-D 统计修正 `basin_center_xyz`。
-3. **Gate 0A 验收门槛**：`audit_anti_cheat.py` 0 err / 0 warn、`pytest` 全绿、锁定 `.exp_audit/baseline_sha256_v1_2.txt`；`handover_block` 纯白桌冒烟 `[1003, 1005]` 保持 `2/2` 成功 `0` 误触发，`seed=1008` 空爪物理否决成功拦截 3B 持物幻觉。
+### 队列 A（Gate 0A）：`v1.3` 最小增量与双口径延迟拆账（零返工继承 `v1.2`）
+1. **继承已封板组件**：零返工继承 `v1.2` Gate 0A（`d04e678`）与 `FrozenDP3Runner`（`c616b5f`，Chamfer=`0.000000 m`）。
+2. **最小增量落地**（契约见 `docs/mvp_spec_for_ai_v1_3.md` 第 3 节）：
+   - `constants.yaml`：`mvp_version: "v1.3"`（保持 `schema_version: "1.2"`），锁定 `dp3.use_rgb: true`、`rgb_range: [0.0, 1.0]`、`action_slice: [2, 8]` 及 `grounding_2d_latency_obs_max_ms: 1200.0`；
+   - `tasks_mvp.yaml`：`stack_blocks_two` Stage 0 切为 `demo_clean`（100 demos，20 种子健康度评估，10/20/5 切分）；
+   - `playbook_router.py` / `run_eval.py` / `summarize_metrics.py`：落地双口径延迟透明拆账（`decision_latency_ms` vs `grounding_2d_latency_ms` / `grounding_2d_calls`）并独立判定；
+   - 新增 `test_v1_3_latency_split.py`。
+3. **Gate 0A 验收门槛**：双端 `audit_anti_cheat.py` 0 err / 0 warn、`pytest` 100% 全绿，由主控锁定 `.exp_audit/baseline_sha256_v1_3.txt`。
 
-### 队列 B（Gate 0B）：冻结 `DP3 + stack_blocks_two` 底座健康度、零特权点云审计与离线体检
-- **评测口径（对齐 AgentChord / FLARE / FailSafe / ReCoVLA）**：主线 `DP3` 使用 **`clean + randomized` 混合共 100 条**演示数据（复用已采合法 `demo_clean` 分片 + 补采 `demo_randomized`）训练并彻底冻结，在**全新未见随机种子的 `demo_randomized`** 上测执行态 OOD 恢复（避免“空桌训 `DP3` → 杂物桌崩到 `5%` 失明抖动”）。
+### 队列 B（Gate 0B）：1 小时止血 —— `demo_clean` 100 条 + 精训冻结 `DP3-XYZRGB` 与体检
+- **评测口径（`v1.3` 选项 A）**：彻底剥离 `demo_randomized` 84% 杂物点云对 0.245M PointNet 的容量挤压，使用 **`demo_clean` 100 条**（复用已采 11 条 + 补采 89 条）训练并彻底冻结 `DP3-XYZRGB`，在全新未见 `demo_clean` 20 种子上跨过 `35%–75%` 健康 Basin 门槛。
 - **Gate 0B 验收门槛**：
-  1. `FrozenDP3Runner` 点云构建通过 **Guard 1B 零特权审计**（100% 合法相机深度图 + 内外参 + 固定工作空间框裁剪下采样，严禁仿真 GT 掩码/位姿）；
-  2. 纯冻结 `DP3`（`G1`）在全新未见 `demo_randomized` 20 种子上原生成功率落入 **`35% <= SR_G1 <= 75%`** 有效 Basin 区间；
-  3. `diag_3d_grounding.py --task stack_blocks_two` 平均误差 **`< 2.5 cm`**；单进程峰值显存 **`<= 15.0 GB`**；`RouteDecisionLatency` **`< 100 ms`**（物理否决短路 **`< 1 ms`**），`Grounding2DLatency`（按需 2D 框定位）单独统计均值/P95（Stage 0 观测项 `< 1200 ms`）。
+  1. 核实并复用已有 11 条合法 `demo_clean`，补采 89 条凑齐 100 条并生成零特权 RGB-D 1024 点 zarr；
+  2. 单卡 `tmux` 精训 `DP3-XYZRGB`（保留中间 ckpt 择优锁定 1 份，锁 `ckpt_sha256`），纯冻结 `G1` 在全新未见 `demo_clean` 20 种子上满足 **`35% <= SR_G1 <= 75%`**（若 `75% < SR_G1 <= 90%` 扩种子池放行；`< 35%` 或 `> 90%` 停机汇报）；
+  3. `diag_3d_grounding.py --task stack_blocks_two`（`demo_clean`，20 张）平均误差 **`< 2.5 cm`**；单进程峰值显存 **`<= 15.0 GB`**；物理否决短路 **`< 1 ms`**，Y/N 语义谓词 **`< 100 ms`**。
 
-### 队列 C（Gate 1 / Stage 0）：`DP3 + stack_blocks_two` 四组严格盲测对照
+### 队列 C（Gate 1 / Stage 0）：`DP3-XYZRGB + stack_blocks_two`（`demo_clean`）四组严格盲测对照
 - **数据切分（物理隔离 JSON + SHA-256 锁定）**：
-  - `stack_blocks_two_stage0_calib.json`：**10 个必败校准种子**（仅本地 Windows 调 `Gemini 4 Neon Medium` 校准 1 轮后冻结手册，严禁触碰 test 集）；
-  - `stack_blocks_two_stage0_test.json`：**20 个必败独立测试种子**（一次性盲测）；
-  - `stack_blocks_two_stage0_clean_sanity.json`：**5 个原始成功种子**（专验零误伤保持率）。
-- **4 组对照（每相邻两组严格只变 1 个变量，共享同一 `DP3` 权重、5 原语、IK 门控与全局步数预算）**：
+  - `stack_blocks_two_stage0_calib.json`：**10 个必败校准种子**（`demo_clean`，仅本地 Windows 调 `Gemini 4 Neon Medium` 校准 1 轮后冻结手册，严禁触碰 test 集）；
+  - `stack_blocks_two_stage0_test.json`：**20 个必败独立测试种子**（`demo_clean`，一次性盲测）；
+  - `stack_blocks_two_stage0_clean_sanity.json`：**5 个原始成功种子**（`demo_clean`，专验零误伤保持率）。
+- **4 组对照（每相邻两组严格只变 1 个变量，共享同一 `DP3-XYZRGB` 权重、5 原语、IK 门控与 800 步预算）**：
   - `G1_base_frozen`：1. 原始冻结底座基准组
-  - `G2_static_blind_hardcut`：2. 静态盲编硬切组 *(AgentChord 移植基线)*
-  - `G3_calib_typed_hardcut`：3. 校准分流硬切组 *（关键帧对齐 + 10 种子校准 + Schema `v1.2` 模态分流与物理否决 + 硬切）*
-  - `G4_calib_typed_inpainting`：4. 校准分流平滑交接组 *（完整 `v1.2`：与 G3 同冻结手册 + 不断流观测与前缀续写平滑交回）*
+  - `G2_static_blind_hardcut`：2. 静态盲编硬切组 *(AgentChord 移植基线，`v1_3/agentchord_static.json`)*
+  - `G3_calib_typed_hardcut`：3. 校准分流硬切组 *（关键帧对齐 + 10 种子校准 + Schema `v1.2` 模态分流与物理否决，`v1_3/playbook_genK.json` + 硬切）*
+  - `G4_calib_typed_inpainting`：4. 校准分流平滑交接组 *（完整 `v1.3`：与 G3 同冻结手册 + 不断流观测与前缀续写平滑交回）*
 
-### 队列 D（Gate 2 / Stage 1）：三任务正式对照（仅在 Gate 1 绿灯且人类拍板底座后解锁）
-- **任务池**：① `stack_blocks_two`（堆叠/立放类）；② `handover_block`（双臂交接类）；③ 容器放置/双臂协作类（卡边/互挡）。
-- **每任务切分**：15 校准种子 + 50 独立测试种子 + 10 不可达死角安全种子。
-- **底座与后续消融**：届时拍板沿用冻结 `DP3` 或评估公开 VLA 权重；主表跑通后再按需补跑“无 VLM 纯物理”、“无物理否决纯俯视”及 `Qwen3-VL-4B / 7B` 对比。
+### 队列 D（Gate 2 / Stage 1）：跨底座升级 / 三任务正式对照（仅在 Gate 1 绿灯 PASS 后解锁）
+- **升级路线 C1（推荐）**：引入公开预训练冻结 VLA 底座（`RDT-1B` / `cotrain_ckpt`）攻克 `demo_randomized`；
+- **升级路线 C2（保底）**：沿用冻结 `DP3-XYZRGB` 扩展至 3 类互补双臂任务（`stack_blocks_two`、`handover_block`、容器放置/双臂协作），每任务 `15 calib / 50 test / 10 OOD 不可达`。
 
 ---
 

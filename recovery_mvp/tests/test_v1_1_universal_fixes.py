@@ -70,7 +70,7 @@ def _obs_from_q(
 # 修复 1：异常检测器物理状态机防误报 + 真实异常 100% 触发
 # ==============================================================================
 def test_v1_1_fix1_anomaly_detector_zero_false_positives_and_true_triggers() -> None:
-    assert CONSTANTS["mvp_version"] in ("v1.1", "v1.2")
+    assert CONSTANTS["mvp_version"] in ("v1.1", "v1.2", "v1.3")
     det = DualSourceAnomalyDetector.from_constants(CONSTANTS, tau_var=0.12)
     assert det.w_stall_steps >= 30
     assert 8 <= det.empty_grasp_streak_steps <= 10

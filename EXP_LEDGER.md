@@ -6,11 +6,12 @@
 
 ## 1. 当前进度快照（Current Snapshot）
 
-- **最后更新**：2026-12-28 18:15
-- **当前阶段**：**`v1.2` Gate 0A 三项通用框架修复、双端静态审计与 28/28 单测、实机冒烟回归与 `exp-auditor` 独立终审全部 `PASS` 封板 → 移交另一会话在 `exp/v1.2-dp3-stack-blocks` 分支推进 Gate 0B（`DP3 + stack_blocks_two`）与 Gate 1 全部实验**
+- **最后更新**：2026-12-28 18:40
+- **当前阶段**：**`v1.3` Gate 0A 最小增量代码实现（选项 A：`DP3-XYZRGB + stack_blocks_two demo_clean` + 双口径延迟拆账）→ 双端 `audit` / `pytest` 验收与服务器 04 环境/存量 11 条 `demo_clean` 摸底**
 - **Git 分支状态**：
   - `main`：严格锁死在 **`2363346`**（完整封存 `handover_block + DP v1.1` 证据与 `.exp_audit/baseline_sha256_v1_1.txt`，零改动）
-  - 当前工作分支：**`exp/v1.2-dp3-stack-blocks`**（含 `v1.2` 规范书、3 项通用修复、`.exp_audit/baseline_sha256_v1_2.txt` 与 `.exp_audit/gate0a_v1_2_smoke/` 完整证据）
+  - `exp/v1.2-dp3-stack-blocks`：保留在 **`c616b5f`** 不动（含 `v1.2` 规范书、3 项通用修复、`.exp_audit/baseline_sha256_v1_2.txt` 与零特权 `FrozenDP3Runner`）
+  - 当前工作分支：**`exp/v1.3-dp3-clean`**（基于 `c616b5f` 新建，含 `v1.3` 最小增量修改；`.exp_audit/baseline_sha256_v1_3.txt` 待主控亲自锁定）
 - **远端服务器 04（`yangxi@219.230.77.42`）实时状态**：
   1. **代码同步与哈希一致**：远端 `/home/yangxi/bi_tobotwin` 已同步最新 `v1.2` 代码，14 项不可变文件 `sha256sum` 与 `.exp_audit/baseline_sha256_v1_2.txt` 逐字节 `14/14` 一致；远端 `audit_anti_cheat.py` 0 err / 0 warn，`pytest` **28/28 passed**。
   2. **GPU 与进程清零**：GPU 0 / GPU 1 均无 `yangxi` / `robotwin_mvp` 残留进程，`/mnt/sda` 余量 `2.1 TB`。
@@ -46,6 +47,7 @@
 | `v1_1_clean_diag_final` | `v1.1` Stage 3 纯白桌面 11 种子四组对照与四列录屏 | 零新增代码改动（14/14 不可变 + 8/8 脚本与核心模块 SHA-256 一致） | GPU 0 (`CalibHC+CalibInp`) + GPU 1 (`BaseDP+StaticHC`)，`demo_clean`, `200.ckpt`, `v1_1/agentchord_static.json` (`c284e997...`), `v1_1/playbook_genK.json` (`ba2f2053...`), `tau_var=0.12` | **门禁 1 PASS**：`[1003,1005]` 四组全 `2/2` 且 `0` 误触发；**门禁 2 PARTIAL (`n=1`, 仅 `1008`)**：`Acc 219.64` vs `296.49` (`-25.92%`), `Surv@30 0/1` vs `1/1`；**门禁 3 NOT MET**：四组有效救活均 **`0/9`**（8/9 静默 800 步 `trig=0`；`CalibInpaint` `1010` 为 `trig=0, prim=0` 非恢复跨回合漂移，不计入救活）；峰值显存 `7.54 GB` | **PASS (Audit) / GATE 2–3 NOT MET** | `.exp_audit/v1_1_clean_diag_final/` ; `outputs_local/clean_diag_v1_1_videos/` ; `/mnt/sda/students/yangxi/outputs/logs/clean_diag_v1_1_master_20261227_035610.log` |
 | `dp_ckpt_sweep_readonly` | `v1.1` 历史扫测归档 | `2363346` (`main` 封存基线) | 2D-DP `handover_block` 20 种子原生扫测（`50.ckpt` / `100.ckpt` / `150.ckpt`） | `50.ckpt`: **10/20 (50.0%)**; `100.ckpt`: **7/20 (35.0%)**; `150.ckpt`: **9/20 (45.0%)** | **ARCHIVED** | `/mnt/sda/students/yangxi/tmp/dp_ckpt_sweep/ep{50,100,150}_{a,b}.jsonl` |
 | `gate0a_v1_2_smoke` | `v1.2` Gate 0A 冒烟与物理否决实机验收 | `95bd152` (`exp/v1.2-dp3-stack-blocks`, 14/14 不可变一致) | GPU 0 (`HF_HUB_OFFLINE=1`), `handover_block` `demo_clean`, `200.ckpt` (`520c02c3...`), `bnb_nf4`, `tau_var=0.12`；`[1003,1005]` 零误伤回归 + `seed=1008` Schema `v1.2` 物理一票否决实机核验 | 双端 `audit 0/0`, `pytest 28/28`; `[1003,1005]` **`2/2 (100%)` 成功、`0` 触发、`297/269` 步逐帧一致**、`non_recovery_drift=false`; `seed=1008` `step=119` 触发 `oscillation`+`ee_obj_far` 拦截；`step=361` 自然空爪 `4.126 mm` 触发 `empty_grasp` 被 `empty_gripper` `<1 ms` 拦截（`vlm_ask_yes_no_calls=0` 零持物幻觉；后续 `$obj_3d_xyz` 绑定调 1 次 `locate_target_2d` 耗时 `958.37 ms`）；峰值显存 `7.544 GB` | **PASS** | `.exp_audit/gate0a_v1_2_smoke/` ; `/mnt/sda/students/yangxi/outputs/logs/gate0a_v1_2_{smoke,empty_veto}.log` |
+| `v1_2_gate0b_root_cause` | `v1.2` Gate 0B 根因定案（`DP3` on `demo_randomized`） | `c616b5f` (`exp/v1.2-dp3-stack-blocks`) | `DP3-XYZRGB` (`0.245M` PointNet, 100 demos) 排雷：`normalizer['point_cloud']`、RGB `[0,1]` 通道顺序、动作切片 `full[2:8]`、EMA 权重差（`6.45e-4`）、在线 vs 离线点云 Chamfer | 零工程 Bug 已核实（在线 vs 离线 Chamfer = `0.000000 m`）；真正瓶颈：`demo_randomized` 杂物抢占 **84%** 点数（红/绿方块中位数仅 **96 / 66 点**），100 条演示下 `train_loss` 骤降至 `2e-6` 过拟合记忆背景；失败局 `b1` 被碰移 `2–5 cm`（差 `9 mm`，`L1=0.131 m` vs `0.140 m`）即触发 `empty_grasp` → 拍板切换 `v1.3` 选项 A（`demo_clean` 100 条） | **ROOT_CAUSE_LOCKED** | `docs/mvp_spec_for_ai_v1_3.md` §1.1 |
 
 ---
 

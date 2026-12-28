@@ -44,6 +44,9 @@ class RouteOutcome:
     bound_actions: list[BoundActionStep] = field(default_factory=list)
     handoff_mode: str = "inpainting"
     latency_ms: float = 0.0
+    decision_latency_ms: float = 0.0
+    grounding_2d_latency_ms: float = 0.0
+    grounding_2d_calls: int = 0
     predicate_results: dict[str, bool] = field(default_factory=dict)
     grounded_obj_xyz: np.ndarray | None = None
     error_code: str | None = None
@@ -143,6 +146,8 @@ class PlaybookRouter:
         self._obj_cache_err: str | None = None
         self._step_vlm_calls: int = 0
         self._step_veto_hits: int = 0
+        self._step_grounding_2d_latency_ms: float = 0.0
+        self._step_grounding_2d_calls: int = 0
 
     @property
     def current_stage(self) -> dict[str, Any]:
@@ -230,6 +235,8 @@ class PlaybookRouter:
             self._obj_cache_err = None
             self._step_vlm_calls = 0
             self._step_veto_hits = 0
+            self._step_grounding_2d_latency_ms = 0.0
+            self._step_grounding_2d_calls = 0
         return step_idx
 
     def _gripper_width_m(self, clean_obs: dict[str, Any], arm: str) -> float:
@@ -256,7 +263,11 @@ class PlaybookRouter:
         self._obj_cache_step = step_idx
         self._obj_cache_desc = target_desc
         if self.use_vlm and vlm_client is not None:
+            t_g0 = time.perf_counter()
             g3d, g_err = self._ground_target_object_3d(clean_obs, vlm_client, target_desc)
+            g_dt_ms = (time.perf_counter() - t_g0) * 1000.0
+            self._step_grounding_2d_latency_ms += g_dt_ms
+            self._step_grounding_2d_calls += 1
             self._step_vlm_calls += 1
             self._obj_cache_res = g3d
             self._obj_cache_err = g_err
@@ -667,6 +678,8 @@ class PlaybookRouter:
         self._ensure_frame_cache(clean_obs)
         vlm_calls_before = self._step_vlm_calls
         veto_hits_before = self._step_veto_hits
+        g2d_lat_before = self._step_grounding_2d_latency_ms
+        g2d_calls_before = self._step_grounding_2d_calls
 
         hold = (
             {"left": bool(steady_hold_state.get("left", False)), "right": bool(steady_hold_state.get("right", False))}
@@ -681,12 +694,20 @@ class PlaybookRouter:
         retry_cnt = int(self.retry_counts_by_stage.get(sid, 0))
         rules = sorted(stage.get("recovery_rules", []), key=lambda r: int(r.get("priority", 50)))
 
-        def _delta_counts() -> tuple[int, int, dict[str, str]]:
-            return (
-                int(self._step_vlm_calls - vlm_calls_before),
-                int(self._step_veto_hits - veto_hits_before),
-                dict(self._pred_cache_veto),
-            )
+        def _timing_and_counts() -> dict[str, Any]:
+            total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            g_ms = round(max(0.0, float(self._step_grounding_2d_latency_ms - g2d_lat_before)), 2)
+            g_ms = min(g_ms, total_ms)
+            d_ms = round(max(0.0, total_ms - g_ms), 2)
+            return {
+                "latency_ms": total_ms,
+                "decision_latency_ms": d_ms,
+                "grounding_2d_latency_ms": g_ms,
+                "grounding_2d_calls": int(self._step_grounding_2d_calls - g2d_calls_before),
+                "vlm_calls_count": int(self._step_vlm_calls - vlm_calls_before),
+                "physical_veto_hits": int(self._step_veto_hits - veto_hits_before),
+                "veto_details": dict(self._pred_cache_veto),
+            }
 
         # 1. 先检查纯重试超限安全中止规则（0 延迟，不唤醒 VLM）
         for rule in rules:
@@ -694,17 +715,12 @@ class PlaybookRouter:
             if "retry_count_gte" in when and retry_cnt >= int(when["retry_count_gte"]):
                 seq = rule.get("action_sequence", [])
                 if seq and seq[0].get("primitive") == "SAFE_ABORT":
-                    dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                    vc, vh, vd = _delta_counts()
                     return RouteOutcome(
                         stage_id=sid,
                         rule_id=str(rule.get("rule_id")),
                         safe_abort=True,
                         abort_reason=str(seq[0].get("args", {}).get("reason", "max_retry_exceeded")),
-                        latency_ms=dt_ms,
-                        vlm_calls_count=vc,
-                        physical_veto_hits=vh,
-                        veto_details=vd,
+                        **_timing_and_counts(),
                     )
 
         basin_center = self._stage_basin_center(stage, clean_obs)
@@ -785,55 +801,40 @@ class PlaybookRouter:
 
         matched_rule = _match_candidates(enforce_hold_lock=protect_hold)
         if hard_pred_err is not None:
-            dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            vc, vh, vd = _delta_counts()
             return RouteOutcome(
                 stage_id=sid,
                 rule_id=None,
                 safe_abort=True,
                 abort_reason=hard_pred_err,
-                latency_ms=dt_ms,
                 predicate_results=pred_results,
                 error_code=hard_pred_err,
-                vlm_calls_count=vc,
-                physical_veto_hits=vh,
-                veto_details=vd,
+                **_timing_and_counts(),
             )
 
         if matched_rule is None and protect_hold:
             # 兜底：若该阶段无其他可匹配规则，仍允许命中但下方强制锁死 open_gripper=False 防松爪
             matched_rule = _match_candidates(enforce_hold_lock=False)
             if hard_pred_err is not None:
-                dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                vc, vh, vd = _delta_counts()
                 return RouteOutcome(
                     stage_id=sid,
                     rule_id=None,
                     safe_abort=True,
                     abort_reason=hard_pred_err,
-                    latency_ms=dt_ms,
                     predicate_results=pred_results,
                     error_code=hard_pred_err,
-                    vlm_calls_count=vc,
-                    physical_veto_hits=vh,
-                    veto_details=vd,
+                    **_timing_and_counts(),
                 )
 
         if matched_rule is None:
-            dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            vc, vh, vd = _delta_counts()
             return RouteOutcome(
                 stage_id=sid,
                 rule_id=None,
                 safe_abort=True,
                 abort_reason=grounding_err or "NO_MATCHING_RULE",
-                latency_ms=dt_ms,
                 predicate_results=pred_results,
                 grounded_obj_xyz=obj_xyz,
                 error_code=grounding_err,
-                vlm_calls_count=vc,
-                physical_veto_hits=vh,
-                veto_details=vd,
+                **_timing_and_counts(),
             )
 
         # 3. 命中规则后，仅当动作序列确实引用 $obj_3d_xyz / $secondary_obj_3d_xyz 时才按需定位（本帧缓存复用）
@@ -854,19 +855,14 @@ class PlaybookRouter:
             pname = str(step_spec["primitive"])
             raw_args = copy.deepcopy(step_spec.get("args") or {})
             if pname == "SAFE_ABORT":
-                dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                vc, vh, vd = _delta_counts()
                 return RouteOutcome(
                     stage_id=sid,
                     rule_id=str(matched_rule.get("rule_id")),
                     safe_abort=True,
                     abort_reason=str(raw_args.get("reason", "rule_safe_abort")),
-                    latency_ms=dt_ms,
                     predicate_results=pred_results,
                     grounded_obj_xyz=obj_xyz,
-                    vlm_calls_count=vc,
-                    physical_veto_hits=vh,
-                    veto_details=vd,
+                    **_timing_and_counts(),
                 )
 
             arm = str(raw_args.get("arm", "left"))
@@ -894,29 +890,22 @@ class PlaybookRouter:
                 if isinstance(v, str) and v.startswith("$"):
                     resolved = slot_table.get(v)
                     if resolved is None:
-                        dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                         err_c = grounding_err or "DEPTH_INVALID"
-                        vc, vh, vd = _delta_counts()
                         return RouteOutcome(
                             stage_id=sid,
                             rule_id=str(matched_rule.get("rule_id")),
                             safe_abort=True,
                             abort_reason=f"slot_{v}_unresolved:{err_c}",
-                            latency_ms=dt_ms,
                             predicate_results=pred_results,
                             grounded_obj_xyz=None,
                             error_code=err_c,
-                            vlm_calls_count=vc,
-                            physical_veto_hits=vh,
-                            veto_details=vd,
+                            **_timing_and_counts(),
                         )
                     raw_args[k] = resolved.copy()
             bound_actions.append(BoundActionStep(primitive=pname, args=raw_args))
 
         self.retry_counts_by_stage[sid] = retry_cnt + 1
         hmode = str(override_handoff_mode or matched_rule.get("handoff_mode", "inpainting"))
-        dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        vc, vh, vd = _delta_counts()
         return RouteOutcome(
             stage_id=sid,
             rule_id=str(matched_rule.get("rule_id")),
@@ -924,10 +913,7 @@ class PlaybookRouter:
             abort_reason=None,
             bound_actions=bound_actions,
             handoff_mode=hmode,
-            latency_ms=dt_ms,
             predicate_results=pred_results,
             grounded_obj_xyz=obj_xyz,
-            vlm_calls_count=vc,
-            physical_veto_hits=vh,
-            veto_details=vd,
+            **_timing_and_counts(),
         )

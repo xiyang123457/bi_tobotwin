@@ -250,6 +250,9 @@ def run_single_episode(
     physical_veto_hits = 0
     secondary_collisions = 0
     s2_latencies: list[float] = []
+    s2_decision_latencies: list[float] = []
+    s2_grounding_2d_latencies: list[float] = []
+    grounding_2d_calls_total = 0
     runtime_error: str | None = None
 
     # 跟踪每次交接后的 30 步存活与交接时刻索引
@@ -322,6 +325,11 @@ def run_single_episode(
             auto_sync_stage=True,
         )
         s2_latencies.append(float(route.latency_ms))
+        s2_decision_latencies.append(float(route.decision_latency_ms))
+        g_calls = int(route.grounding_2d_calls)
+        grounding_2d_calls_total += g_calls
+        if g_calls > 0:
+            s2_grounding_2d_latencies.append(float(route.grounding_2d_latency_ms))
         vlm_calls_total += int(route.vlm_calls_count)
         physical_veto_hits += int(route.physical_veto_hits)
         vram_monitor.sample("after_s2_route")
@@ -416,6 +424,10 @@ def run_single_episode(
 
     avg_lat_ms = round(float(np.mean(s2_latencies)), 2) if s2_latencies else 0.0
     p95_lat_ms = round(float(np.percentile(s2_latencies, 95)), 2) if s2_latencies else 0.0
+    avg_dec_lat_ms = round(float(np.mean(s2_decision_latencies)), 2) if s2_decision_latencies else 0.0
+    p95_dec_lat_ms = round(float(np.percentile(s2_decision_latencies, 95)), 2) if s2_decision_latencies else 0.0
+    avg_g2d_lat_ms = round(float(np.mean(s2_grounding_2d_latencies)), 2) if s2_grounding_2d_latencies else 0.0
+    p95_g2d_lat_ms = round(float(np.percentile(s2_grounding_2d_latencies, 95)), 2) if s2_grounding_2d_latencies else 0.0
     prim_steps = int(budgeted_env.budget.primitive_steps)
     effective_recovery = bool(success and num_triggers > 0 and prim_steps > 0)
     is_clean_sanity = _canonical_split_name(split) == "clean_sanity"
@@ -447,6 +459,11 @@ def run_single_episode(
         "physical_veto_hits": int(physical_veto_hits),
         "mean_route_latency_ms": avg_lat_ms,
         "p95_route_latency_ms": p95_lat_ms,
+        "mean_decision_latency_ms": avg_dec_lat_ms,
+        "p95_decision_latency_ms": p95_dec_lat_ms,
+        "mean_grounding_2d_latency_ms": avg_g2d_lat_ms,
+        "p95_grounding_2d_latency_ms": p95_g2d_lat_ms,
+        "grounding_2d_calls_total": int(grounding_2d_calls_total),
         "avg_system2_latency_ms": avg_lat_ms,
         "survival_at_30": survived_30,
         "handoff_30step_survived": survived_30,
@@ -459,7 +476,7 @@ def run_single_episode(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Recovery MVP v1.2 统一隔离评测入口（mvp_spec_for_ai_v1_2.md 4.2 节）")
+    parser = argparse.ArgumentParser(description="Recovery MVP v1.3 统一隔离评测入口（mvp_spec_for_ai_v1_3.md 4.2 节）")
     parser.add_argument("--task", type=str, required=True)
     parser.add_argument("--policy_type", type=str, default="dp", choices=["dp", "dp3"])
     parser.add_argument("--group", type=str, required=True, choices=list(VALID_GROUPS))
@@ -611,7 +628,10 @@ def main() -> int:
                 f"success={rec['success']} eff_rec={rec['effective_recovery_success']} drift={rec['non_recovery_drift_success']} "
                 f"safe_abort={rec['aborted_safely']} steps={rec['total_steps']}/{max_steps} "
                 f"veto={rec['physical_veto_hits']} vlm={rec['vlm_calls_total']} "
-                f"acc={rec['peak_handoff_acc_rad_s2']:.2f} lat={rec['mean_route_latency_ms']:.1f}ms vram={rec['peak_vram_gb']:.2f}GB"
+                f"acc={rec['peak_handoff_acc_rad_s2']:.2f} "
+                f"dec_lat={rec['mean_decision_latency_ms']:.1f}ms g2d_lat={rec['mean_grounding_2d_latency_ms']:.1f}ms "
+                f"(g2d_calls={rec['grounding_2d_calls_total']}) tot_lat={rec['mean_route_latency_ms']:.1f}ms "
+                f"vram={rec['peak_vram_gb']:.2f}GB"
             )
     finally:
         b_env.close()
