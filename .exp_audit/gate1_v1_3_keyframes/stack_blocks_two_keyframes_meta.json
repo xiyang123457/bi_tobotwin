@@ -1,0 +1,142 @@
+{
+  "task_name": "stack_blocks_two",
+  "source_dir": "/mnt/sda/students/yangxi/datasets/robotwin_raw/stack_blocks_two_demo_clean_100",
+  "num_episodes_used": 30,
+  "keyframes": [
+    {
+      "source": "demo_keyframe_stats",
+      "keyframe_idx": 0,
+      "normalized_progress": 0.1998,
+      "active_arm": "both",
+      "workspace_center_offset_range_m": 0.25,
+      "reference_qpos_mean_14d": [
+        -0.14677,
+        1.25816,
+        0.87342,
+        -0.50534,
+        0.00189,
+        0.29117,
+        0.52245,
+        0.10725,
+        0.97941,
+        0.70178,
+        -0.40303,
+        0.00166,
+        -0.14816,
+        0.64054
+      ],
+      "reference_qpos_std_14d": [
+        0.15631,
+        1.10269,
+        0.77405,
+        0.44496,
+        0.0018,
+        0.36801,
+        0.4345,
+        0.13326,
+        1.12508,
+        0.82291,
+        0.46698,
+        0.00217,
+        0.30343,
+        0.436
+      ],
+      "basin_center_xyz": [
+        -0.03086,
+        -0.01737,
+        0.89563
+      ],
+      "saved_rgb_path": "/mnt/sda/students/yangxi/outputs/v1_3_gate1_prep/demo_keyframes/stack_blocks_two_keyframe_0.png"
+    },
+    {
+      "source": "demo_keyframe_stats",
+      "keyframe_idx": 1,
+      "normalized_progress": 0.4998,
+      "active_arm": "both",
+      "workspace_center_offset_range_m": 0.1953,
+      "reference_qpos_mean_14d": [
+        -0.47054,
+        1.21478,
+        0.9814,
+        -0.65597,
+        -0.00485,
+        -0.44909,
+        1.0,
+        0.34118,
+        0.9265,
+        0.75212,
+        -0.49762,
+        0.00995,
+        0.34741,
+        1.0
+      ],
+      "reference_qpos_std_14d": [
+        0.40875,
+        1.0462,
+        0.84319,
+        0.56317,
+        0.01166,
+        0.40349,
+        0.0,
+        0.38915,
+        1.05534,
+        0.85629,
+        0.56809,
+        0.0154,
+        0.39921,
+        0.0
+      ],
+      "basin_center_xyz": [
+        -0.00796,
+        -0.16013,
+        0.95744
+      ],
+      "saved_rgb_path": "/mnt/sda/students/yangxi/outputs/v1_3_gate1_prep/demo_keyframes/stack_blocks_two_keyframe_1.png"
+    },
+    {
+      "source": "demo_keyframe_stats",
+      "keyframe_idx": 2,
+      "normalized_progress": 0.8002,
+      "active_arm": "both",
+      "workspace_center_offset_range_m": 0.2176,
+      "reference_qpos_mean_14d": [
+        -0.21323,
+        1.0879,
+        0.90777,
+        -0.60833,
+        0.00206,
+        0.0607,
+        0.5,
+        0.16805,
+        1.05702,
+        0.86108,
+        -0.58493,
+        0.00203,
+        0.05627,
+        0.5
+      ],
+      "reference_qpos_std_14d": [
+        0.21654,
+        1.08949,
+        0.91263,
+        0.60979,
+        0.00362,
+        0.17013,
+        0.5,
+        0.18181,
+        1.05988,
+        0.86977,
+        0.58678,
+        0.00417,
+        0.18946,
+        0.5
+      ],
+      "basin_center_xyz": [
+        0.01521,
+        -0.03061,
+        0.96887
+      ],
+      "saved_rgb_path": "/mnt/sda/students/yangxi/outputs/v1_3_gate1_prep/demo_keyframes/stack_blocks_two_keyframe_2.png"
+    }
+  ]
+}
