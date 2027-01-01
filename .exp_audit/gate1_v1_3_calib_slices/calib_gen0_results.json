@@ -1,0 +1,535 @@
+{
+  "split": "calib",
+  "tau_var": 3e-05,
+  "n_episodes": 10,
+  "success_count": 2,
+  "zero_trigger_count": 2,
+  "dp_high_var_trigger_count": 0,
+  "all_sigma_dp_summary": {
+    "n": 109,
+    "min": 1.4e-05,
+    "mean": 2e-05,
+    "median": 1.9e-05,
+    "q95": 2.6e-05,
+    "max": 4.9e-05,
+    "frac_gt_tau_var": 0.0367
+  },
+  "episodes": [
+    {
+      "split": "calib",
+      "seed": 1003,
+      "success": false,
+      "safe_abort": true,
+      "abort_reason": "IK_UNREACHABLE_SAFE_ABORT",
+      "total_steps": 142,
+      "dp_steps": 98,
+      "primitive_steps": 44,
+      "num_triggers": 1,
+      "trigger_types": [
+        "slip"
+      ],
+      "triggers": [
+        {
+          "step": 98,
+          "stage_id": "S3_stack_green_on_red",
+          "anomaly_type": "slip",
+          "metric_value": 0.008807,
+          "detail": "left 夹爪稳态持物后发生滑脱: width=0.0237m, drop=0.0088m (thr=0.0080m, d_empty=0.0050m)",
+          "rule_id": "r_s3_slip_reset_to_basin",
+          "safe_abort": false,
+          "abort_reason": null,
+          "predicates": {
+            "p_green_block_held": false,
+            "p_blocks_stacked": false
+          },
+          "veto_details": {
+            "p_green_block_held": "ee_obj_far"
+          },
+          "vlm_calls": 2,
+          "veto_hits": 1,
+          "latency_ms": 941.84,
+          "decision_latency_ms": 84.05,
+          "grounding_2d_latency_ms": 857.79,
+          "grounding_2d_calls": 1
+        }
+      ],
+      "last_stage_id": "S3_stack_green_on_red",
+      "last_anomaly_type": "slip",
+      "sigma_dp_stats": {
+        "n": 4,
+        "min": 1.7e-05,
+        "mean": 1.9e-05,
+        "q95": 2e-05,
+        "max": 2.1e-05
+      },
+      "frame_paths": [
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1003_f0.png",
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1003_f1.png"
+      ],
+      "peak_vram_gb": 8.118
+    },
+    {
+      "split": "calib",
+      "seed": 1005,
+      "success": false,
+      "safe_abort": true,
+      "abort_reason": "IK_UNREACHABLE_SAFE_ABORT",
+      "total_steps": 236,
+      "dp_steps": 110,
+      "primitive_steps": 126,
+      "num_triggers": 2,
+      "trigger_types": [
+        "slip",
+        "empty_grasp"
+      ],
+      "triggers": [
+        {
+          "step": 85,
+          "stage_id": "S1_grasp_and_center_red_block",
+          "anomaly_type": "slip",
+          "metric_value": 0.002671,
+          "detail": "right 夹爪稳态持物后发生滑脱: width=0.0048m, drop=0.0027m (thr=0.0080m, d_empty=0.0050m)",
+          "rule_id": "r_s1_reset_in_basin_empty_grasp",
+          "safe_abort": false,
+          "abort_reason": null,
+          "predicates": {
+            "p_red_block_grasped": false
+          },
+          "veto_details": {
+            "p_red_block_grasped": "ee_obj_far"
+          },
+          "vlm_calls": 2,
+          "veto_hits": 1,
+          "latency_ms": 745.83,
+          "decision_latency_ms": 89.26,
+          "grounding_2d_latency_ms": 656.57,
+          "grounding_2d_calls": 1
+        },
+        {
+          "step": 184,
+          "stage_id": "S1_grasp_and_center_red_block",
+          "anomaly_type": "empty_grasp",
+          "metric_value": 0.0,
+          "detail": "right 主动闭合持续 >= 9 步但物理宽度 0.0000m < 0.0050m",
+          "rule_id": "r_s1_recenter_drifted_red",
+          "safe_abort": false,
+          "abort_reason": null,
+          "predicates": {
+            "p_red_block_grasped": false
+          },
+          "veto_details": {
+            "p_red_block_grasped": "ee_obj_far"
+          },
+          "vlm_calls": 2,
+          "veto_hits": 1,
+          "latency_ms": 741.43,
+          "decision_latency_ms": 82.84,
+          "grounding_2d_latency_ms": 658.59,
+          "grounding_2d_calls": 1
+        }
+      ],
+      "last_stage_id": "S1_grasp_and_center_red_block",
+      "last_anomaly_type": "empty_grasp",
+      "sigma_dp_stats": {
+        "n": 4,
+        "min": 1.7e-05,
+        "mean": 2.1e-05,
+        "q95": 2.4e-05,
+        "max": 2.5e-05
+      },
+      "frame_paths": [
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1005_f0.png",
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1005_f1.png"
+      ],
+      "peak_vram_gb": 8.118
+    },
+    {
+      "split": "calib",
+      "seed": 1007,
+      "success": false,
+      "safe_abort": true,
+      "abort_reason": "NO_MATCHING_RULE",
+      "total_steps": 371,
+      "dp_steps": 371,
+      "primitive_steps": 0,
+      "num_triggers": 1,
+      "trigger_types": [
+        "empty_grasp"
+      ],
+      "triggers": [
+        {
+          "step": 371,
+          "stage_id": "S3_stack_green_on_red",
+          "anomaly_type": "empty_grasp",
+          "metric_value": 0.000559,
+          "detail": "right 主动闭合持续 >= 9 步但物理宽度 0.0006m < 0.0050m",
+          "rule_id": null,
+          "safe_abort": true,
+          "abort_reason": "NO_MATCHING_RULE",
+          "predicates": {
+            "p_green_block_held": false,
+            "p_blocks_stacked": true
+          },
+          "veto_details": {
+            "p_green_block_held": "ee_obj_far"
+          },
+          "vlm_calls": 2,
+          "veto_hits": 1,
+          "latency_ms": 745.49,
+          "decision_latency_ms": 80.29,
+          "grounding_2d_latency_ms": 665.2,
+          "grounding_2d_calls": 1
+        }
+      ],
+      "last_stage_id": "S3_stack_green_on_red",
+      "last_anomaly_type": "empty_grasp",
+      "sigma_dp_stats": {
+        "n": 15,
+        "min": 1.6e-05,
+        "mean": 1.9e-05,
+        "q95": 2.4e-05,
+        "max": 2.4e-05
+      },
+      "frame_paths": [
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1007_f0.png",
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1007_f1.png"
+      ],
+      "peak_vram_gb": 8.118
+    },
+    {
+      "split": "calib",
+      "seed": 1008,
+      "success": false,
+      "safe_abort": true,
+      "abort_reason": "NO_MATCHING_RULE",
+      "total_steps": 395,
+      "dp_steps": 395,
+      "primitive_steps": 0,
+      "num_triggers": 1,
+      "trigger_types": [
+        "empty_grasp"
+      ],
+      "triggers": [
+        {
+          "step": 395,
+          "stage_id": "S3_stack_green_on_red",
+          "anomaly_type": "empty_grasp",
+          "metric_value": 0.001544,
+          "detail": "right 主动闭合持续 >= 9 步但物理宽度 0.0015m < 0.0050m",
+          "rule_id": null,
+          "safe_abort": true,
+          "abort_reason": "NO_MATCHING_RULE",
+          "predicates": {
+            "p_green_block_held": false,
+            "p_blocks_stacked": true
+          },
+          "veto_details": {
+            "p_green_block_held": "ee_obj_far"
+          },
+          "vlm_calls": 2,
+          "veto_hits": 1,
+          "latency_ms": 827.97,
+          "decision_latency_ms": 87.1,
+          "grounding_2d_latency_ms": 740.87,
+          "grounding_2d_calls": 1
+        }
+      ],
+      "last_stage_id": "S3_stack_green_on_red",
+      "last_anomaly_type": "empty_grasp",
+      "sigma_dp_stats": {
+        "n": 16,
+        "min": 1.7e-05,
+        "mean": 2.1e-05,
+        "q95": 2.7e-05,
+        "max": 3.4e-05
+      },
+      "frame_paths": [
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1008_f0.png",
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1008_f1.png"
+      ],
+      "peak_vram_gb": 8.118
+    },
+    {
+      "split": "calib",
+      "seed": 1010,
+      "success": false,
+      "safe_abort": true,
+      "abort_reason": "NO_MATCHING_RULE",
+      "total_steps": 395,
+      "dp_steps": 395,
+      "primitive_steps": 0,
+      "num_triggers": 1,
+      "trigger_types": [
+        "empty_grasp"
+      ],
+      "triggers": [
+        {
+          "step": 395,
+          "stage_id": "S3_stack_green_on_red",
+          "anomaly_type": "empty_grasp",
+          "metric_value": 0.001866,
+          "detail": "right 主动闭合持续 >= 9 步但物理宽度 0.0019m < 0.0050m",
+          "rule_id": null,
+          "safe_abort": true,
+          "abort_reason": "NO_MATCHING_RULE",
+          "predicates": {
+            "p_green_block_held": false,
+            "p_blocks_stacked": true
+          },
+          "veto_details": {
+            "p_green_block_held": "ee_obj_far"
+          },
+          "vlm_calls": 2,
+          "veto_hits": 1,
+          "latency_ms": 751.31,
+          "decision_latency_ms": 80.35,
+          "grounding_2d_latency_ms": 670.96,
+          "grounding_2d_calls": 1
+        }
+      ],
+      "last_stage_id": "S3_stack_green_on_red",
+      "last_anomaly_type": "empty_grasp",
+      "sigma_dp_stats": {
+        "n": 16,
+        "min": 1.6e-05,
+        "mean": 2.2e-05,
+        "q95": 3.2e-05,
+        "max": 4.9e-05
+      },
+      "frame_paths": [
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1010_f0.png",
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1010_f1.png"
+      ],
+      "peak_vram_gb": 8.118
+    },
+    {
+      "split": "calib",
+      "seed": 1012,
+      "success": true,
+      "safe_abort": false,
+      "abort_reason": "success",
+      "total_steps": 284,
+      "dp_steps": 284,
+      "primitive_steps": 0,
+      "num_triggers": 0,
+      "trigger_types": [],
+      "triggers": [],
+      "last_stage_id": "S1_grasp_and_center_red_block",
+      "last_anomaly_type": "timeout",
+      "sigma_dp_stats": {
+        "n": 12,
+        "min": 1.5e-05,
+        "mean": 2e-05,
+        "q95": 2.4e-05,
+        "max": 2.5e-05
+      },
+      "frame_paths": [],
+      "peak_vram_gb": 8.106
+    },
+    {
+      "split": "calib",
+      "seed": 1013,
+      "success": false,
+      "safe_abort": true,
+      "abort_reason": "NO_MATCHING_RULE",
+      "total_steps": 257,
+      "dp_steps": 257,
+      "primitive_steps": 0,
+      "num_triggers": 1,
+      "trigger_types": [
+        "empty_grasp"
+      ],
+      "triggers": [
+        {
+          "step": 257,
+          "stage_id": "S3_stack_green_on_red",
+          "anomaly_type": "empty_grasp",
+          "metric_value": 0.0009,
+          "detail": "right 主动闭合持续 >= 9 步但物理宽度 0.0009m < 0.0050m",
+          "rule_id": null,
+          "safe_abort": true,
+          "abort_reason": "NO_MATCHING_RULE",
+          "predicates": {
+            "p_green_block_held": false,
+            "p_blocks_stacked": true
+          },
+          "veto_details": {
+            "p_green_block_held": "ee_obj_far"
+          },
+          "vlm_calls": 2,
+          "veto_hits": 1,
+          "latency_ms": 748.47,
+          "decision_latency_ms": 81.08,
+          "grounding_2d_latency_ms": 667.39,
+          "grounding_2d_calls": 1
+        }
+      ],
+      "last_stage_id": "S3_stack_green_on_red",
+      "last_anomaly_type": "empty_grasp",
+      "sigma_dp_stats": {
+        "n": 10,
+        "min": 1.4e-05,
+        "mean": 2e-05,
+        "q95": 2.7e-05,
+        "max": 3e-05
+      },
+      "frame_paths": [
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1013_f0.png",
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1013_f1.png"
+      ],
+      "peak_vram_gb": 8.118
+    },
+    {
+      "split": "calib",
+      "seed": 1016,
+      "success": true,
+      "safe_abort": false,
+      "abort_reason": "success",
+      "total_steps": 297,
+      "dp_steps": 297,
+      "primitive_steps": 0,
+      "num_triggers": 0,
+      "trigger_types": [],
+      "triggers": [],
+      "last_stage_id": "S1_grasp_and_center_red_block",
+      "last_anomaly_type": "timeout",
+      "sigma_dp_stats": {
+        "n": 12,
+        "min": 1.6e-05,
+        "mean": 2e-05,
+        "q95": 2.9e-05,
+        "max": 3.3e-05
+      },
+      "frame_paths": [],
+      "peak_vram_gb": 8.108
+    },
+    {
+      "split": "calib",
+      "seed": 1017,
+      "success": false,
+      "safe_abort": true,
+      "abort_reason": "IK_UNREACHABLE_SAFE_ABORT",
+      "total_steps": 222,
+      "dp_steps": 98,
+      "primitive_steps": 124,
+      "num_triggers": 2,
+      "trigger_types": [
+        "slip",
+        "empty_grasp"
+      ],
+      "triggers": [
+        {
+          "step": 73,
+          "stage_id": "S1_grasp_and_center_red_block",
+          "anomaly_type": "slip",
+          "metric_value": 0.008175,
+          "detail": "right 夹爪稳态持物后发生滑脱: width=0.0000m, drop=0.0082m (thr=0.0080m, d_empty=0.0050m)",
+          "rule_id": "r_s1_reset_in_basin_empty_grasp",
+          "safe_abort": false,
+          "abort_reason": null,
+          "predicates": {
+            "p_red_block_grasped": false
+          },
+          "veto_details": {
+            "p_red_block_grasped": "ee_obj_far"
+          },
+          "vlm_calls": 2,
+          "veto_hits": 1,
+          "latency_ms": 780.18,
+          "decision_latency_ms": 86.91,
+          "grounding_2d_latency_ms": 693.27,
+          "grounding_2d_calls": 1
+        },
+        {
+          "step": 171,
+          "stage_id": "S1_grasp_and_center_red_block",
+          "anomaly_type": "empty_grasp",
+          "metric_value": 0.0,
+          "detail": "right 主动闭合持续 >= 9 步但物理宽度 0.0000m < 0.0050m",
+          "rule_id": "r_s1_recenter_drifted_red",
+          "safe_abort": false,
+          "abort_reason": null,
+          "predicates": {
+            "p_red_block_grasped": false
+          },
+          "veto_details": {
+            "p_red_block_grasped": "ee_obj_far"
+          },
+          "vlm_calls": 2,
+          "veto_hits": 1,
+          "latency_ms": 650.77,
+          "decision_latency_ms": 82.5,
+          "grounding_2d_latency_ms": 568.27,
+          "grounding_2d_calls": 1
+        }
+      ],
+      "last_stage_id": "S1_grasp_and_center_red_block",
+      "last_anomaly_type": "empty_grasp",
+      "sigma_dp_stats": {
+        "n": 4,
+        "min": 1.6e-05,
+        "mean": 1.9e-05,
+        "q95": 2.1e-05,
+        "max": 2.1e-05
+      },
+      "frame_paths": [
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1017_f0.png",
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1017_f1.png"
+      ],
+      "peak_vram_gb": 8.118
+    },
+    {
+      "split": "calib",
+      "seed": 1020,
+      "success": false,
+      "safe_abort": true,
+      "abort_reason": "NO_MATCHING_RULE",
+      "total_steps": 386,
+      "dp_steps": 386,
+      "primitive_steps": 0,
+      "num_triggers": 1,
+      "trigger_types": [
+        "empty_grasp"
+      ],
+      "triggers": [
+        {
+          "step": 386,
+          "stage_id": "S3_stack_green_on_red",
+          "anomaly_type": "empty_grasp",
+          "metric_value": 0.001376,
+          "detail": "right 主动闭合持续 >= 9 步但物理宽度 0.0014m < 0.0050m",
+          "rule_id": null,
+          "safe_abort": true,
+          "abort_reason": "NO_MATCHING_RULE",
+          "predicates": {
+            "p_green_block_held": false,
+            "p_blocks_stacked": true
+          },
+          "veto_details": {
+            "p_green_block_held": "ee_obj_far"
+          },
+          "vlm_calls": 2,
+          "veto_hits": 1,
+          "latency_ms": 846.05,
+          "decision_latency_ms": 146.57,
+          "grounding_2d_latency_ms": 699.48,
+          "grounding_2d_calls": 1
+        }
+      ],
+      "last_stage_id": "S3_stack_green_on_red",
+      "last_anomaly_type": "empty_grasp",
+      "sigma_dp_stats": {
+        "n": 16,
+        "min": 1.6e-05,
+        "mean": 2e-05,
+        "q95": 2.4e-05,
+        "max": 2.7e-05
+      },
+      "frame_paths": [
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1020_f0.png",
+        "/mnt/sda/students/yangxi/outputs/v1_3_gate1_calib/failure_slices/seed1020_f1.png"
+      ],
+      "peak_vram_gb": 8.118
+    }
+  ]
+}

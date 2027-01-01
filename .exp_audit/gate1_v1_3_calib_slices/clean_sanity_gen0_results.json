@@ -1,0 +1,139 @@
+{
+  "split": "clean_sanity",
+  "tau_var": 3e-05,
+  "n_episodes": 5,
+  "success_count": 5,
+  "zero_trigger_count": 5,
+  "dp_high_var_trigger_count": 0,
+  "all_sigma_dp_summary": {
+    "n": 60,
+    "min": 1.5e-05,
+    "mean": 1.9e-05,
+    "median": 1.9e-05,
+    "q95": 2.5e-05,
+    "max": 3.2e-05,
+    "frac_gt_tau_var": 0.0167
+  },
+  "episodes": [
+    {
+      "split": "clean_sanity",
+      "seed": 1000,
+      "success": true,
+      "safe_abort": false,
+      "abort_reason": "success",
+      "total_steps": 299,
+      "dp_steps": 299,
+      "primitive_steps": 0,
+      "num_triggers": 0,
+      "trigger_types": [],
+      "triggers": [],
+      "last_stage_id": "S1_grasp_and_center_red_block",
+      "last_anomaly_type": "timeout",
+      "sigma_dp_stats": {
+        "n": 12,
+        "min": 1.7e-05,
+        "mean": 2e-05,
+        "q95": 2.7e-05,
+        "max": 3.2e-05
+      },
+      "frame_paths": [],
+      "peak_vram_gb": 8.095
+    },
+    {
+      "split": "clean_sanity",
+      "seed": 1001,
+      "success": true,
+      "safe_abort": false,
+      "abort_reason": "success",
+      "total_steps": 308,
+      "dp_steps": 308,
+      "primitive_steps": 0,
+      "num_triggers": 0,
+      "trigger_types": [],
+      "triggers": [],
+      "last_stage_id": "S1_grasp_and_center_red_block",
+      "last_anomaly_type": "timeout",
+      "sigma_dp_stats": {
+        "n": 13,
+        "min": 1.5e-05,
+        "mean": 1.8e-05,
+        "q95": 2.5e-05,
+        "max": 2.5e-05
+      },
+      "frame_paths": [],
+      "peak_vram_gb": 8.095
+    },
+    {
+      "split": "clean_sanity",
+      "seed": 1002,
+      "success": true,
+      "safe_abort": false,
+      "abort_reason": "success",
+      "total_steps": 282,
+      "dp_steps": 282,
+      "primitive_steps": 0,
+      "num_triggers": 0,
+      "trigger_types": [],
+      "triggers": [],
+      "last_stage_id": "S1_grasp_and_center_red_block",
+      "last_anomaly_type": "timeout",
+      "sigma_dp_stats": {
+        "n": 11,
+        "min": 1.5e-05,
+        "mean": 1.9e-05,
+        "q95": 2.2e-05,
+        "max": 2.4e-05
+      },
+      "frame_paths": [],
+      "peak_vram_gb": 8.095
+    },
+    {
+      "split": "clean_sanity",
+      "seed": 1004,
+      "success": true,
+      "safe_abort": false,
+      "abort_reason": "success",
+      "total_steps": 305,
+      "dp_steps": 305,
+      "primitive_steps": 0,
+      "num_triggers": 0,
+      "trigger_types": [],
+      "triggers": [],
+      "last_stage_id": "S1_grasp_and_center_red_block",
+      "last_anomaly_type": "timeout",
+      "sigma_dp_stats": {
+        "n": 12,
+        "min": 1.7e-05,
+        "mean": 1.9e-05,
+        "q95": 2.1e-05,
+        "max": 2.2e-05
+      },
+      "frame_paths": [],
+      "peak_vram_gb": 8.097
+    },
+    {
+      "split": "clean_sanity",
+      "seed": 1006,
+      "success": true,
+      "safe_abort": false,
+      "abort_reason": "success",
+      "total_steps": 303,
+      "dp_steps": 303,
+      "primitive_steps": 0,
+      "num_triggers": 0,
+      "trigger_types": [],
+      "triggers": [],
+      "last_stage_id": "S1_grasp_and_center_red_block",
+      "last_anomaly_type": "timeout",
+      "sigma_dp_stats": {
+        "n": 12,
+        "min": 1.7e-05,
+        "mean": 2.1e-05,
+        "q95": 2.5e-05,
+        "max": 2.6e-05
+      },
+      "frame_paths": [],
+      "peak_vram_gb": 8.097
+    }
+  ]
+}
